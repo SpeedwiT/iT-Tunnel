@@ -196,7 +196,7 @@ func newPacketConn(pc net.PacketConn, remote net.Addr, box *crypto.Box, fecGroup
 		pc:       pc,
 		remote:   remote,
 		box:      box,
-		inCh:     make(chan []byte, 512),
+		inCh:     make(chan []byte, 4096),
 		fecGroup: fecGroup,
 		ownsPC:   ownsPC,
 		closed:   make(chan struct{}),

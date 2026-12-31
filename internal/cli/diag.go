@@ -604,20 +604,23 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 	res.lossPct = float64(lost) / float64(rounds) * 100.0
 	res.ok = true
 
-	// Full-duplex pipelined speed test (1000-byte datagram-safe chunks so every
-	// frame fits inside a single IXP UDP MTU with zero fragmentation).
+	// Full-duplex pipelined speed test (1000-byte MTU-safe chunks, paced in
+	// bursts below socket/channel buffer limits so zero frames are dropped).
 	chunkSize := 1000
-	totalTarget := 10 * 1024 * 1024 // 10 MB
+	totalTarget := 10 * 1024 * 1024 // 10 MB target
 	maxTestDur := 8 * time.Second
+	waveSize := 64
 	if tr.Spec().Survival {
 		chunkSize = 256
 		totalTarget = 32 * 1024
 		maxTestDur = 5 * time.Second
+		waveSize = 8
 	}
 	bursts := totalTarget / chunkSize
 	dlPayload := make([]byte, chunkSize)
 	dlStart := time.Now()
 	var rxBytes atomic.Int64
+	var readErr atomic.Bool
 	doneCh := make(chan struct{})
 
 	go func() {
@@ -626,9 +629,10 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 			if time.Since(dlStart) >= maxTestDur {
 				return
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			_ = conn.SetReadDeadline(time.Now().Add(2500 * time.Millisecond))
 			f, err := readMuxFrame(conn)
 			if err != nil {
+				readErr.Store(true)
 				return
 			}
 			if f.Type == frame.TypeProbeAck {
@@ -638,12 +642,15 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 	}()
 
 	for i := 0; i < bursts; i++ {
-		if time.Since(dlStart) >= maxTestDur {
+		if readErr.Load() || time.Since(dlStart) >= maxTestDur {
 			break
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		if err := writeMuxFrame(conn, frame.Frame{Type: frame.TypeProbe, Seq: uint32(100 + i), Payload: dlPayload}); err != nil {
 			break
+		}
+		if (i+1)%waveSize == 0 {
+			time.Sleep(15 * time.Millisecond)
 		}
 	}
 	select {
