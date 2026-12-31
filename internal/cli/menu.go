@@ -197,10 +197,7 @@ func RunMenu(version string) error {
 			deleteTunnelConfig(r)
 			pause(r)
 		case "7":
-			if err := RunDiagnostics(DefaultConfigPath); err != nil {
-				printErrorBox(err.Error())
-			}
-			pause(r)
+			RunDiagnosticsMenu(r, DefaultConfigPath)
 		case "8":
 			if err := RunUpdater(r, version, false); err != nil {
 				printErrorBox(err.Error())

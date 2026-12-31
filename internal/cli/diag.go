@@ -1,32 +1,311 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
+	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/SpeedwiT/iT-Tunnel/internal/config"
 	"github.com/SpeedwiT/iT-Tunnel/internal/frame"
+	"github.com/SpeedwiT/iT-Tunnel/internal/mesh"
 	"github.com/SpeedwiT/iT-Tunnel/internal/protocol"
 )
 
 type diagResult struct {
-	proto    string
-	display  string
-	addr     string
-	ok       bool
-	minRTT   time.Duration
-	avgRTT   time.Duration
-	maxRTT   time.Duration
-	jitter   time.Duration
-	lossPct  float64
-	dlMbps   float64
-	errText  string
-	quality  string
+	proto   string
+	display string
+	addr    string
+	ok      bool
+	minRTT  time.Duration
+	avgRTT  time.Duration
+	maxRTT  time.Duration
+	jitter  time.Duration
+	lossPct float64
+	dlMbps  float64
+	errText string
+	quality string
+}
+
+// RunDiagnosticsMenu opens an interactive Red & Black diagnostics hub that works
+// BOTH before a tunnel is configured (remote IP probe / pre-flight check) and after.
+func RunDiagnosticsMenu(r *bufio.Reader, cfgPath string) {
+	for {
+		cfg, cfgErr := config.Load(cfgPath)
+		cfgBadge := cGray + "not configured" + cReset
+		if cfgErr == nil {
+			cfgBadge = cWhite + cBold + strings.ToUpper(string(cfg.Role)) + cReset + cSilver + " ready" + cReset
+		}
+
+		clearScreen()
+		boxTop()
+		boxBand(fmt.Sprintf("  %s▸ SERVER & LINK DIAGNOSTICS%s   %s%s%s", cWhite+cBold, cReset, cSilver, "PRE & POST CONNECT", cReset))
+		boxSep()
+		boxRow(fmt.Sprintf("  Config status : %s", cfgBadge))
+		boxSep()
+		menuItem("1", "Probe Remote Server", "Ping & TCP test any IP")
+		menuItem("2", "Test Active Tunnel", "All 6 protocols & DL Mbps")
+		menuItem("3", "Pre-Flight Check", "Ports, DNS & internet")
+		boxSep()
+		menuItemExit("0", "Back", "Return to main menu")
+		boxBot()
+
+		fmt.Printf("\n  %s▸%s %sSelect test%s %s[0-3]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
+		ch := strings.TrimSpace(readLine(r))
+		fmt.Println()
+
+		switch ch {
+		case "1":
+			runRemoteProbeInteractive(r)
+			pause(r)
+		case "2":
+			if err := RunDiagnostics(cfgPath); err != nil {
+				printErrorBox(err.Error())
+			}
+			pause(r)
+		case "3":
+			runPreflightCheck()
+			pause(r)
+		case "0", "":
+			return
+		default:
+			fmt.Printf("  %s[!] Invalid option — enter 0-3.%s\n", cRed, cReset)
+			time.Sleep(600 * time.Millisecond)
+		}
+	}
+}
+
+func runRemoteProbeInteractive(r *bufio.Reader) {
+	boxTop()
+	boxBand(fmt.Sprintf("  %s▸ PROBE REMOTE SERVER%s   %sNO CONFIG REQUIRED%s", cWhite+cBold, cReset, cSilver, cReset))
+	boxBot()
+	fmt.Println()
+	fmt.Printf("  %s•%s Enter peer IP or Domain (Iran or Kharej): ", cRed, cReset)
+	host := strings.TrimSpace(readLine(r))
+	if host == "" {
+		return
+	}
+	fmt.Printf("  %s•%s Server side %s[1=Iran, 2=Kharej, default: 1]%s: ", cRed, cReset, cGray, cReset)
+	side := "IRAN"
+	if strings.TrimSpace(readLine(r)) == "2" {
+		side = "KHAREJ"
+	}
+	fmt.Printf("  %s•%s TCP ports to test %s[default: 22,80,443,7002,7003]%s: ", cRed, cReset, cGray, cReset)
+	portLine := strings.TrimSpace(readLine(r))
+	if portLine == "" {
+		portLine = "22,80,443,7002,7003"
+	}
+
+	fmt.Println()
+	// 1. DNS Resolve
+	dnsStart := time.Now()
+	ips, dnsErr := net.LookupHost(host)
+	dnsDur := time.Since(dnsStart)
+	resolved := host
+	if dnsErr == nil && len(ips) > 0 {
+		resolved = ips[0]
+	}
+
+	// 2. ICMP Ping (via system ping if available)
+	icmpOK, icmpAvg, icmpLoss := runSystemPing(resolved, 4)
+
+	// 3. TCP multi-port latency & loss probe
+	type tcpRes struct {
+		port string
+		ok   bool
+		avg  time.Duration
+		jit  time.Duration
+		loss float64
+	}
+	var tcpResults []tcpRes
+	for _, rawP := range strings.Split(portLine, ",") {
+		p := strings.TrimSpace(rawP)
+		if p == "" {
+			continue
+		}
+		if _, err := strconv.Atoi(p); err != nil {
+			continue
+		}
+		addr := net.JoinHostPort(resolved, p)
+		var rtts []time.Duration
+		lost := 0
+		const rounds = 3
+		for i := 0; i < rounds; i++ {
+			t0 := time.Now()
+			c, err := net.DialTimeout("tcp", addr, 1500*time.Millisecond)
+			if err != nil {
+				lost++
+				continue
+			}
+			rtts = append(rtts, time.Since(t0))
+			_ = c.Close()
+		}
+		tr := tcpRes{port: p, loss: float64(lost) / float64(rounds) * 100}
+		if len(rtts) > 0 {
+			tr.ok = true
+			minD, maxD, sumD := rtts[0], rtts[0], time.Duration(0)
+			for _, d := range rtts {
+				sumD += d
+				if d < minD {
+					minD = d
+				}
+				if d > maxD {
+					maxD = d
+				}
+			}
+			tr.avg = sumD / time.Duration(len(rtts))
+			tr.jit = maxD - minD
+		}
+		tcpResults = append(tcpResults, tr)
+	}
+
+	// Recommendation logic
+	rec := "Ghost-DNS / ICMP-Pulse (Survival)"
+	if icmpOK && icmpLoss < 10 && icmpAvg < 120*time.Millisecond {
+		rec = "HyperBBR-X / QUIC-Masque (Fastest)"
+	} else {
+		for _, tr := range tcpResults {
+			if tr.ok && tr.loss == 0 {
+				rec = "Reality-Mux / Stealth-Raw (Stealth)"
+				break
+			}
+		}
+	}
+
+	boxTop()
+	boxBand(fmt.Sprintf("  %s▸ REMOTE PROBE REPORT%s   %sSIDE: %s%s", cWhite+cBold, cReset, cSilver, side, cReset))
+	boxSep()
+	boxRow(fmt.Sprintf("  Target : %s%s%s (%s)", cWhite+cBold, host, cReset, resolved))
+	if dnsErr != nil {
+		boxRow(fmt.Sprintf("  DNS    : %sFAIL%s (%s)", cRed, cReset, trimStr(dnsErr.Error(), 40)))
+	} else {
+		boxRow(fmt.Sprintf("  DNS    : %sOK%s   (%dms)", cWhite+cBold, cReset, dnsDur.Milliseconds()))
+	}
+	if icmpOK {
+		boxRow(fmt.Sprintf("  ICMP   : %sOK%s   avg=%s%dms%s  loss=%.0f%%", cWhite+cBold, cReset, cRed+cBold, icmpAvg.Milliseconds(), cReset, icmpLoss))
+	} else {
+		boxRow(fmt.Sprintf("  ICMP   : %sNO REPLY%s (ping blocked or unavailable)", cGray, cReset))
+	}
+	boxSep()
+	for _, tr := range tcpResults {
+		if tr.ok {
+			boxRow(fmt.Sprintf("  TCP/%-5s %s[OPEN]%s   avg=%s%4dms%s  jit=%3dms  loss=%3.0f%%",
+				tr.port, cWhite+cBold, cReset, cRed+cBold, tr.avg.Milliseconds(), cReset, tr.jit.Milliseconds(), tr.loss))
+		} else {
+			boxRow(fmt.Sprintf("  TCP/%-5s %s[FAIL]%s   loss=100%% (closed/filtered)", tr.port, cDark, cReset))
+		}
+	}
+	boxSep()
+	boxBand(fmt.Sprintf("  %s★ RECOMMENDED: %s%s", cWhite+cBold, rec, cReset))
+	boxBot()
+}
+
+func runPreflightCheck() {
+	boxTop()
+	boxBand(fmt.Sprintf("  %s▸ PRE-FLIGHT NODE CHECK%s   %sPORTS • DNS • NET%s", cWhite+cBold, cReset, cSilver, cReset))
+	boxSep()
+
+	// Check outbound targets
+	checks := []struct {
+		label string
+		addr  string
+	}{
+		{"Cloudflare DNS", "1.1.1.1:53"},
+		{"Google DNS", "8.8.8.8:53"},
+		{"GitHub API", "api.github.com:443"},
+	}
+	for _, ck := range checks {
+		t0 := time.Now()
+		c, err := net.DialTimeout("tcp", ck.addr, 2500*time.Millisecond)
+		if err != nil {
+			boxRow(fmt.Sprintf("  %s[FAIL]%s %-16s %s%s%s", cDark, cReset, ck.label, cGray, ck.addr, cReset))
+		} else {
+			_ = c.Close()
+			boxRow(fmt.Sprintf("  %s[ OK ]%s %-16s %s%4dms%s  %s%s%s", cWhite+cBold, cReset, ck.label, cRed+cBold, time.Since(t0).Milliseconds(), cReset, cGray, ck.addr, cReset))
+		}
+	}
+	boxSep()
+	boxRow(fmt.Sprintf("  %sTunnel Default Ports:%s", cSilver, cReset))
+	ports := []struct {
+		proto string
+		netw  string
+		port  int
+	}{
+		{"hyperbbrx", "udp", 7000},
+		{"quicmasque", "udp", 7001},
+		{"realitymux", "tcp", 7002},
+		{"stealthraw", "tcp", 7003},
+		{"ghostdns", "udp", 5353},
+		{"icmppulse", "udp", 7004},
+	}
+	for _, pt := range ports {
+		addr := fmt.Sprintf("0.0.0.0:%d", pt.port)
+		busy := false
+		if pt.netw == "tcp" {
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				busy = true
+			} else {
+				_ = ln.Close()
+			}
+		} else {
+			pc, err := net.ListenPacket("udp", addr)
+			if err != nil {
+				busy = true
+			} else {
+				_ = pc.Close()
+			}
+		}
+		state := cWhite + "FREE" + cReset
+		if busy {
+			state = cRed + "IN USE" + cReset
+		}
+		boxRow(fmt.Sprintf("    %-12s  %s/%-4d  [%s]", pt.proto, strings.ToUpper(pt.netw), pt.port, state))
+	}
+	boxSep()
+	boxRow(fmt.Sprintf("  Safe-MSS (MTU 1280) : %s%d bytes%s", cWhite+cBold, mesh.SafeMSS(1280), cReset))
+	boxBot()
+}
+
+var (
+	pingLossRe = regexp.MustCompile(`(\d+(?:\.\d+)?)%\s+packet loss`)
+	pingRttRe  = regexp.MustCompile(`=\s*[\d.]+/([\d.]+)/`)
+)
+
+func runSystemPing(target string, count int) (ok bool, avg time.Duration, loss float64) {
+	if _, err := exec.LookPath("ping"); err != nil {
+		return false, 0, 100
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ping", "-c", strconv.Itoa(count), "-W", "1", target).CombinedOutput()
+	s := string(out)
+	if m := pingLossRe.FindStringSubmatch(s); len(m) == 2 {
+		if f, e := strconv.ParseFloat(m[1], 64); e == nil {
+			loss = f
+		}
+	}
+	if m := pingRttRe.FindStringSubmatch(s); len(m) == 2 {
+		if ms, e := strconv.ParseFloat(m[1], 64); e == nil {
+			avg = time.Duration(ms * float64(time.Millisecond))
+			return true, avg, loss
+		}
+	}
+	return err == nil && loss < 100, avg, loss
+}
+
+func trimStr(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max-3] + "..."
 }
 
 // RunDiagnostics tests connectivity, RTT/ping, jitter, packet loss, and download throughput
@@ -34,7 +313,7 @@ type diagResult struct {
 func RunDiagnostics(cfgPath string) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		return fmt.Errorf("no config found at %s (run setup first)", cfgPath)
+		return fmt.Errorf("no config found at %s (use [1] Probe Remote Server before setup)", cfgPath)
 	}
 
 	boxTop()
@@ -106,11 +385,7 @@ func RunDiagnostics(cfgPath string) error {
 				cWhite+cBold, res.dlMbps, cReset)
 			boxRow(line2)
 		} else {
-			msg := res.errText
-			if len(msg) > 48 {
-				msg = msg[:45] + "..."
-			}
-			boxRow(fmt.Sprintf("    %sReason: %s%s", cGray, msg, cReset))
+			boxRow(fmt.Sprintf("    %sReason: %s%s", cGray, trimStr(res.errText, 48), cReset))
 		}
 		if i < len(results)-1 {
 			boxSep()
@@ -152,7 +427,6 @@ func probeLocalListener(ep config.Endpoint, sp protocol.Spec) diagResult {
 		res.quality = "EXCELLENT"
 		return res
 	}
-	// For UDP local server check, try binding the port: if EADDRINUSE, service is listening.
 	pc, err := net.ListenPacket("udp", ep.Address)
 	if err != nil {
 		res.ok = true
@@ -220,7 +494,6 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 	res.lossPct = float64(lost) / float64(rounds) * 100.0
 	res.ok = true
 
-	// Lightweight real download/echo burst test (4 x 1KB for survival transports, 4 x 8KB for fast transports).
 	chunkSize := 8192
 	if tr.Spec().Survival {
 		chunkSize = 512
