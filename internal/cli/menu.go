@@ -441,6 +441,11 @@ func setupIran(r *bufio.Reader) error {
 		}
 	}
 
+	svcStatus := cRed + cBold + "RUNNING (systemd)" + cReset
+	if svcErr := InstallAndStartService("server"); svcErr != nil {
+		svcStatus = cGray + "manual (sudo ittunnel server)" + cReset
+	}
+
 	fmt.Println()
 	boxTop()
 	boxBand(fmt.Sprintf("  %s[✓] IRAN NODE CONFIGURED%s", cWhite+cBold, cReset))
@@ -448,7 +453,7 @@ func setupIran(r *bufio.Reader) error {
 	boxRow(fmt.Sprintf("  Config   : %s%s%s", cWhite, DefaultConfigPath, cReset))
 	boxRow(fmt.Sprintf("  Protocol : %s%s%s", cRed+cBold, chosenName, cReset))
 	boxRow(fmt.Sprintf("  Forwards : %s%s%s %s(auto 0.0.0.0 -> 127.0.0.1)%s", cSilver, strings.Join(portSummary, ", "), cReset, cGray, cReset))
-	boxRow(fmt.Sprintf("  Start    : %ssudo ittunnel server%s", cRed+cBold, cReset))
+	boxRow(fmt.Sprintf("  Service  : %s", svcStatus))
 	boxBot()
 
 	fmt.Printf("\n  %s▸ Share Link (copy & paste on Kharej server):%s\n\n", cRed+cBold, cReset)
@@ -485,13 +490,18 @@ func setupKharej(r *bufio.Reader) error {
 	if err := cfg.Save(DefaultConfigPath); err != nil {
 		return err
 	}
+	svcStatus := cRed + cBold + "RUNNING (systemd)" + cReset
+	if svcErr := InstallAndStartService("client"); svcErr != nil {
+		svcStatus = cGray + "manual (sudo ittunnel client)" + cReset
+	}
+
 	fmt.Println()
 	boxTop()
 	boxBand(fmt.Sprintf("  %s[✓] KHAREJ CLIENT CONFIGURED%s", cWhite+cBold, cReset))
 	boxSep()
 	boxRow(fmt.Sprintf("  Config    : %s%s%s", cWhite, DefaultConfigPath, cReset))
-	boxRow(fmt.Sprintf("  Endpoints : %s%d Auto-Mesh transports loaded%s", cSilver, len(cfg.Endpoints), cReset))
-	boxRow(fmt.Sprintf("  Start     : %ssudo ittunnel client%s", cRed+cBold, cReset))
+	boxRow(fmt.Sprintf("  Service   : %s", svcStatus))
+	boxRow(fmt.Sprintf("  Logs      : %sjournalctl -u ittunnel -f%s", cGray, cReset))
 	boxBot()
 	return nil
 }
@@ -866,6 +876,9 @@ func deleteTunnelConfig(r *bufio.Reader) bool {
 		printErrorBox(err.Error())
 		return false
 	}
+	if target == DefaultConfigPath {
+		StopAndRemoveService()
+	}
 	_ = os.Remove(proxy.LiveStatePath)
 	fmt.Printf("  %s[✓] Tunnel deleted successfully.%s\n", cRed+cBold, cReset)
 	return true
@@ -888,6 +901,7 @@ func uninstallProject(r *bufio.Reader) bool {
 		return false
 	}
 
+	StopAndRemoveService()
 	_ = os.RemoveAll(filepath.Dir(DefaultConfigPath))
 	_ = os.Remove(proxy.LiveStatePath)
 
