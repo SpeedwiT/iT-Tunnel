@@ -155,7 +155,7 @@ func (l *pulseListener) readLoop() {
 		if err != nil {
 			continue
 		}
-		plain, err := l.box.Open(sealed)
+		plain, rseq, err := l.box.OpenRaw(sealed)
 		if err != nil {
 			continue
 		}
@@ -179,6 +179,9 @@ func (l *pulseListener) readLoop() {
 		c.lastID.Store(uint32(id))
 		c.seq.Store(uint32(seq))
 		l.mu.Unlock()
+		if !c.replay.Accept(rseq) {
+			continue
+		}
 		c.enqueue(plain)
 	}
 }
@@ -207,6 +210,7 @@ type pulseConn struct {
 	pc      net.PacketConn
 	remote  net.Addr
 	box     *crypto.Box
+	replay  crypto.ReplayGuard
 	inCh    chan []byte
 	pending []byte
 	ownsPC  bool

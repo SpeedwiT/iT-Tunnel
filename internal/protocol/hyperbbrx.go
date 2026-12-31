@@ -114,7 +114,7 @@ func (l *packetListener) readLoop() {
 			_ = l.Close()
 			return
 		}
-		plain, err := l.box.Open(buf[:n])
+		plain, seq, err := l.box.OpenRaw(buf[:n])
 		if err != nil {
 			continue
 		}
@@ -134,6 +134,9 @@ func (l *packetListener) readLoop() {
 			}
 		}
 		l.mu.Unlock()
+		if !c.replay.Accept(seq) {
+			continue
+		}
 		c.enqueue(f)
 	}
 }
@@ -163,6 +166,7 @@ type packetConn struct {
 	remoteMu sync.RWMutex
 	remote   net.Addr
 	box      *crypto.Box
+	replay   crypto.ReplayGuard
 	inCh     chan []byte
 	pending  []byte
 	seqMu    sync.Mutex

@@ -107,7 +107,7 @@ func (l *masqueListener) readLoop() {
 			_ = l.Close()
 			return
 		}
-		plain, err := l.box.Open(buf[:n])
+		plain, seq, err := l.box.OpenRaw(buf[:n])
 		if err != nil {
 			continue
 		}
@@ -137,6 +137,7 @@ func (l *masqueListener) readLoop() {
 				}
 			}
 			l.mu.Unlock()
+			_ = c.replay.Accept(seq)
 			continue
 		}
 		l.mu.Lock()
@@ -144,6 +145,9 @@ func (l *masqueListener) readLoop() {
 			rem := c.getRemote()
 			if rem != nil && rem.String() == addr.String() {
 				l.mu.Unlock()
+				if !c.replay.Accept(seq) {
+					goto next
+				}
 				c.enqueue(f)
 				goto next
 			}

@@ -108,6 +108,7 @@ func (GhostDNS) Dial(ctx context.Context, ep config.Endpoint, cfg *config.Config
 type dnsListener struct {
 	pc       net.PacketConn
 	box      *crypto.Box
+	replay   crypto.ReplayGuard
 	domain   string
 	acceptCh chan net.Conn
 	mu       sync.Mutex
@@ -128,7 +129,7 @@ func (l *dnsListener) readLoop() {
 		if err != nil || len(sealed) == 0 {
 			continue
 		}
-		plain, err := l.box.Open(sealed)
+		plain, seq, err := l.box.OpenRaw(sealed)
 		if err != nil {
 			continue
 		}
@@ -152,6 +153,9 @@ func (l *dnsListener) readLoop() {
 		}
 		c.lastTxID.Store(uint32(txID))
 		l.mu.Unlock()
+		if !c.replay.Accept(seq) {
+			continue
+		}
 		c.enqueue(plain)
 	}
 }
@@ -180,6 +184,7 @@ type dnsConn struct {
 	pc       net.PacketConn
 	remote   net.Addr
 	box      *crypto.Box
+	replay   crypto.ReplayGuard
 	domain   string
 	inCh     chan []byte
 	pending  []byte

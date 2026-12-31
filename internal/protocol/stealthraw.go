@@ -83,7 +83,7 @@ func (l *streamListener) Accept() (net.Conn, error) {
 		_ = tc.SetKeepAlive(true)
 		_ = tc.SetKeepAlivePeriod(15 * time.Second)
 	}
-	return newStreamConn(raw, l.box), nil
+	return newStreamConn(raw, l.box.Fork()), nil
 }
 
 func (l *streamListener) Close() error   { return l.inner.Close() }
