@@ -1,0 +1,460 @@
+package proxy
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/SpeedwiT/iT-Tunnel/internal/config"
+	"github.com/SpeedwiT/iT-Tunnel/internal/frame"
+	"github.com/SpeedwiT/iT-Tunnel/internal/mesh"
+	"github.com/SpeedwiT/iT-Tunnel/internal/protocol"
+)
+
+// Server runs on the Iran entry node.
+// It listens on all enabled transport endpoints (HyperBBR-X, QUIC-Masque, Reality-Mux,
+// Stealth-Raw, Ghost-DNS, ICMP-Pulse), accepts authenticated Kharej uplinks, and forwards
+// public user ports from cfg.Forwards across the highest-scoring active uplink.
+type Server struct {
+	cfg    *config.Config
+	mesh   *mesh.Engine
+	logger *log.Logger
+
+	mu      sync.RWMutex
+	uplinks []*uplink
+}
+
+type uplink struct {
+	name    string
+	proto   string
+	conn    net.Conn
+	wmu     sync.Mutex
+	mu      sync.Mutex
+	streams map[uint32]net.Conn
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (u *uplink) send(f frame.Frame) error {
+	raw := f.Encode()
+	pkt := make([]byte, 4+len(raw))
+	binary.BigEndian.PutUint32(pkt[:4], uint32(len(raw)))
+	copy(pkt[4:], raw)
+	u.wmu.Lock()
+	defer u.wmu.Unlock()
+	_, err := u.conn.Write(pkt)
+	return err
+}
+
+func (u *uplink) close() {
+	u.once.Do(func() {
+		close(u.closed)
+		_ = u.conn.Close()
+		u.mu.Lock()
+		for id, c := range u.streams {
+			_ = c.Close()
+			delete(u.streams, id)
+		}
+		u.mu.Unlock()
+	})
+}
+
+func readFrame(r io.Reader) (frame.Frame, error) {
+	var lb [4]byte
+	if _, err := io.ReadFull(r, lb[:]); err != nil {
+		return frame.Frame{}, err
+	}
+	n := int(binary.BigEndian.Uint32(lb[:]))
+	if n < frame.HeaderSize || n > frame.HeaderSize+frame.MaxFramePayload {
+		return frame.Frame{}, errors.New("invalid multiplexed frame length")
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return frame.Frame{}, err
+	}
+	return frame.Decode(buf)
+}
+
+// NewServer constructs an iT Tunnel Iran server.
+func NewServer(cfg *config.Config, logger *log.Logger) *Server {
+	if logger == nil {
+		logger = log.Default()
+	}
+	m := mesh.New(func(from, to, reason string) {
+		logger.Printf("[auto-mesh] route shift: %s -> %s (%s)", from, to, reason)
+	})
+	return &Server{cfg: cfg, mesh: m, logger: logger}
+}
+
+// Run starts all enabled protocol listeners and forward ports until ctx is canceled.
+func (s *Server) Run(ctx context.Context) error {
+	var wg sync.WaitGroup
+	started := 0
+	for _, ep := range s.cfg.Endpoints {
+		if !ep.Enabled {
+			continue
+		}
+		tr, err := protocol.Get(ep.Protocol)
+		if err != nil {
+			s.logger.Printf("[warn] skip unknown protocol %s: %v", ep.Protocol, err)
+			continue
+		}
+		ln, err := tr.Listen(ctx, ep, s.cfg)
+		if err != nil {
+			s.logger.Printf("[warn] %s listen %s failed: %v", tr.Spec().DisplayName, ep.Address, err)
+			continue
+		}
+		started++
+		s.mesh.Register(ep.Protocol+"@"+ep.Address, ep.Protocol, ep.Address, tr.Spec().Tier, ep.Priority, ep.MTU)
+		s.logger.Printf("[listen] %-12s %s (tier=%d, safe-mss=%d)", tr.Spec().DisplayName, ep.Address, tr.Spec().Tier, mesh.SafeMSS(s.cfg.MTU))
+		wg.Add(1)
+		go func(l net.Listener, e config.Endpoint) {
+			defer wg.Done()
+			s.acceptLoop(ctx, l, e)
+		}(ln, ep)
+	}
+	if started == 0 {
+		return errors.New("no transport listeners could start")
+	}
+
+	var nextStream atomic.Uint32
+	for _, fw := range s.cfg.Forwards {
+		if fw.Proto != "" && fw.Proto != "tcp" {
+			s.logger.Printf("[warn] skipping non-tcp forward %s (%s)", fw.Listen, fw.Proto)
+			continue
+		}
+		fln, err := net.Listen("tcp", fw.Listen)
+		if err != nil {
+			return fmt.Errorf("forward listen %s: %w", fw.Listen, err)
+		}
+		s.logger.Printf("[forward] %s -> %s (tcp)", fw.Listen, fw.Target)
+		go func() {
+			<-ctx.Done()
+			_ = fln.Close()
+		}()
+		wg.Add(1)
+		go func(l net.Listener, target string) {
+			defer wg.Done()
+			for {
+				uc, err := l.Accept()
+				if err != nil {
+					return
+				}
+				up := s.pickUplink()
+				if up == nil {
+					_ = uc.Close()
+					continue
+				}
+				id := nextStream.Add(1)
+				up.mu.Lock()
+				up.streams[id] = uc
+				up.mu.Unlock()
+				if err := up.send(frame.Frame{Type: frame.TypeOpen, StreamID: id, Payload: []byte(target)}); err != nil {
+					up.mu.Lock()
+					delete(up.streams, id)
+					up.mu.Unlock()
+					_ = uc.Close()
+					continue
+				}
+				go s.pipeUserToUplink(up, id, uc)
+			}
+		}(fln, fw.Target)
+	}
+
+	<-ctx.Done()
+	wg.Wait()
+	return nil
+}
+
+func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, ep config.Endpoint) {
+	name := ep.Protocol + "@" + ep.Address
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			return
+		}
+		up := &uplink{
+			name:    name,
+			proto:   ep.Protocol,
+			conn:    conn,
+			streams: make(map[uint32]net.Conn),
+			closed:  make(chan struct{}),
+		}
+		s.mu.Lock()
+		s.uplinks = append(s.uplinks, up)
+		s.mu.Unlock()
+		s.mesh.RecordProbeSuccess(name, 10*time.Millisecond)
+		s.logger.Printf("[uplink] connected via %s from %s", ep.Protocol, conn.RemoteAddr())
+		go s.readUplink(up)
+	}
+}
+
+func (s *Server) readUplink(up *uplink) {
+	defer func() {
+		up.close()
+		s.removeUplink(up)
+		s.mesh.RecordProbeFailure(up.name)
+	}()
+	for {
+		f, err := readFrame(up.conn)
+		if err != nil {
+			return
+		}
+		switch f.Type {
+		case frame.TypeProbe:
+			_ = up.send(frame.Frame{Type: frame.TypeProbeAck, Seq: f.Seq, Payload: f.Payload})
+		case frame.TypeData:
+			up.mu.Lock()
+			c := up.streams[f.StreamID]
+			up.mu.Unlock()
+			if c != nil {
+				if _, err := c.Write(f.Payload); err != nil {
+					_ = c.Close()
+				}
+			}
+		case frame.TypeClose:
+			up.mu.Lock()
+			c := up.streams[f.StreamID]
+			delete(up.streams, f.StreamID)
+			up.mu.Unlock()
+			if c != nil {
+				_ = c.Close()
+			}
+		}
+	}
+}
+
+func (s *Server) pipeUserToUplink(up *uplink, id uint32, c net.Conn) {
+	defer func() {
+		_ = c.Close()
+		up.mu.Lock()
+		delete(up.streams, id)
+		up.mu.Unlock()
+		_ = up.send(frame.Frame{Type: frame.TypeClose, StreamID: id})
+	}()
+	buf := make([]byte, 8192)
+	for {
+		n, err := c.Read(buf)
+		if n > 0 {
+			part := make([]byte, n)
+			copy(part, buf[:n])
+			if werr := up.send(frame.Frame{Type: frame.TypeData, StreamID: id, Payload: part}); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (s *Server) pickUplink() *uplink {
+	active := s.mesh.Active()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.uplinks) == 0 {
+		return nil
+	}
+	for _, u := range s.uplinks {
+		if u.name == active {
+			return u
+		}
+	}
+	return s.uplinks[len(s.uplinks)-1]
+}
+
+func (s *Server) removeUplink(target *uplink) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, u := range s.uplinks {
+		if u == target {
+			s.uplinks = append(s.uplinks[:i], s.uplinks[i+1:]...)
+			return
+		}
+	}
+}
+
+// Client runs on the Kharej (outside) node and maintains smart Auto-Mesh uplinks to Iran.
+type Client struct {
+	cfg    *config.Config
+	mesh   *mesh.Engine
+	logger *log.Logger
+}
+
+// NewClient constructs an iT Tunnel Kharej client.
+func NewClient(cfg *config.Config, logger *log.Logger) *Client {
+	if logger == nil {
+		logger = log.Default()
+	}
+	m := mesh.New(func(from, to, reason string) {
+		logger.Printf("[auto-mesh] uplink shift: %s -> %s (%s)", from, to, reason)
+	})
+	return &Client{cfg: cfg, mesh: m, logger: logger}
+}
+
+// Run dials every enabled endpoint in parallel, monitors RTT/loss, and serves forwarded streams.
+func (c *Client) Run(ctx context.Context) error {
+	var wg sync.WaitGroup
+	for _, ep := range c.cfg.Endpoints {
+		if !ep.Enabled {
+			continue
+		}
+		tr, err := protocol.Get(ep.Protocol)
+		if err != nil {
+			continue
+		}
+		name := ep.Protocol + "@" + ep.Address
+		c.mesh.Register(name, ep.Protocol, ep.Address, tr.Spec().Tier, ep.Priority, ep.MTU)
+		wg.Add(1)
+		go func(t protocol.Transport, e config.Endpoint) {
+			defer wg.Done()
+			c.maintainEndpoint(ctx, t, e)
+		}(tr, ep)
+	}
+	<-ctx.Done()
+	wg.Wait()
+	return nil
+}
+
+func (c *Client) maintainEndpoint(ctx context.Context, tr protocol.Transport, ep config.Endpoint) {
+	name := ep.Protocol + "@" + ep.Address
+	backoff := time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		start := time.Now()
+		conn, err := tr.Dial(ctx, ep, c.cfg)
+		if err != nil {
+			c.mesh.RecordProbeFailure(name)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 15*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = time.Second
+		c.mesh.RecordProbeSuccess(name, time.Since(start))
+		c.logger.Printf("[connected] %-12s %s", tr.Spec().DisplayName, ep.Address)
+		c.serveConn(ctx, name, conn)
+		c.mesh.RecordProbeFailure(name)
+	}
+}
+
+func (c *Client) serveConn(ctx context.Context, name string, conn net.Conn) {
+	up := &uplink{
+		name:    name,
+		conn:    conn,
+		streams: make(map[uint32]net.Conn),
+		closed:  make(chan struct{}),
+	}
+	defer up.close()
+
+	// Lightweight keepalive + RTT probe loop
+	probeEvery := time.Duration(c.cfg.ProbeMS) * time.Millisecond
+	if probeEvery < 500*time.Millisecond {
+		probeEvery = 1500 * time.Millisecond
+	}
+	go func() {
+		ticker := time.NewTicker(probeEvery)
+		defer ticker.Stop()
+		var seq atomic.Uint32
+		for {
+			select {
+			case <-ctx.Done():
+				up.close()
+				return
+			case <-up.closed:
+				return
+			case <-ticker.C:
+				var ts [8]byte
+				binary.BigEndian.PutUint64(ts[:], uint64(time.Now().UnixNano()))
+				_ = up.send(frame.Frame{Type: frame.TypeProbe, Seq: seq.Add(1), Payload: ts[:]})
+			}
+		}
+	}()
+
+	for {
+		f, err := readFrame(conn)
+		if err != nil {
+			return
+		}
+		switch f.Type {
+		case frame.TypeProbeAck:
+			if len(f.Payload) == 8 {
+				sent := time.Unix(0, int64(binary.BigEndian.Uint64(f.Payload)))
+				c.mesh.RecordProbeSuccess(name, time.Since(sent))
+			}
+		case frame.TypeOpen:
+			target := string(f.Payload)
+			id := f.StreamID
+			go c.openTarget(up, id, target)
+		case frame.TypeData:
+			up.mu.Lock()
+			tc := up.streams[f.StreamID]
+			up.mu.Unlock()
+			if tc != nil {
+				if _, err := tc.Write(f.Payload); err != nil {
+					_ = tc.Close()
+				}
+			}
+		case frame.TypeClose:
+			up.mu.Lock()
+			tc := up.streams[f.StreamID]
+			delete(up.streams, f.StreamID)
+			up.mu.Unlock()
+			if tc != nil {
+				_ = tc.Close()
+			}
+		}
+	}
+}
+
+func (c *Client) openTarget(up *uplink, id uint32, target string) {
+	tc, err := net.DialTimeout("tcp", target, 8*time.Second)
+	if err != nil {
+		_ = up.send(frame.Frame{Type: frame.TypeClose, StreamID: id})
+		return
+	}
+	if nc, ok := tc.(*net.TCPConn); ok {
+		_ = nc.SetNoDelay(true)
+	}
+	up.mu.Lock()
+	up.streams[id] = tc
+	up.mu.Unlock()
+	defer func() {
+		_ = tc.Close()
+		up.mu.Lock()
+		delete(up.streams, id)
+		up.mu.Unlock()
+		_ = up.send(frame.Frame{Type: frame.TypeClose, StreamID: id})
+	}()
+	buf := make([]byte, 8192)
+	for {
+		n, err := tc.Read(buf)
+		if n > 0 {
+			part := make([]byte, n)
+			copy(part, buf[:n])
+			if werr := up.send(frame.Frame{Type: frame.TypeData, StreamID: id, Payload: part}); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
