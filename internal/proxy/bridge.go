@@ -34,21 +34,34 @@ type LiveState struct {
 	Connected   int    `json:"connected"`
 	RTTMS       int64  `json:"rtt_ms"`
 	ActiveProto string `json:"active_proto,omitempty"`
+	PeerIP      string `json:"peer_ip,omitempty"`
 	UpdatedAt   int64  `json:"updated_at"` // unix seconds
 }
 
-func writeLiveState(role string, running bool, connected int, rttMS int64, activeProto string) {
+func writeLiveState(role string, running bool, connected int, rttMS int64, activeProto, peerIP string) {
 	st := LiveState{
 		Role:        role,
 		Running:     running,
 		Connected:   connected,
 		RTTMS:       rttMS,
 		ActiveProto: activeProto,
+		PeerIP:      peerIP,
 		UpdatedAt:   time.Now().Unix(),
 	}
 	if data, err := json.Marshal(st); err == nil {
 		_ = os.WriteFile(LiveStatePath, data, 0o600)
 	}
+}
+
+func extractIP(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return host
 }
 
 func bestLinkInfo(m *mesh.Engine) (int64, string) {
@@ -237,14 +250,14 @@ func (s *Server) Run(ctx context.Context) error {
 		}(fln, fw.Target)
 	}
 
-	writeLiveState(string(s.cfg.Role), true, 0, 0, "")
+	writeLiveState(string(s.cfg.Role), true, 0, 0, "", "")
 	go func() {
 		tk := time.NewTicker(3 * time.Second)
 		defer tk.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				writeLiveState(string(s.cfg.Role), false, 0, 0, "")
+				writeLiveState(string(s.cfg.Role), false, 0, 0, "", "")
 				return
 			case <-tk.C:
 				s.mu.RLock()
@@ -257,17 +270,19 @@ func (s *Server) Run(ctx context.Context) error {
 				}
 				s.mu.RUnlock()
 				var rtt int64
+				peerIP := ""
 				if n > 0 {
 					rtt = quickRemoteRTT(rem)
+					peerIP = extractIP(rem)
 				}
-				writeLiveState(string(s.cfg.Role), true, n, rtt, proto)
+				writeLiveState(string(s.cfg.Role), true, n, rtt, proto, peerIP)
 			}
 		}
 	}()
 
 	<-ctx.Done()
 	wg.Wait()
-	writeLiveState(string(s.cfg.Role), false, 0, 0, "")
+	writeLiveState(string(s.cfg.Role), false, 0, 0, "", "")
 	return nil
 }
 
@@ -292,7 +307,7 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, ep config.Endp
 		s.uplinks = append(s.uplinks, up)
 		n := len(s.uplinks)
 		s.mu.Unlock()
-		writeLiveState(string(s.cfg.Role), true, n, 0, ep.Protocol)
+		writeLiveState(string(s.cfg.Role), true, n, 0, ep.Protocol, extractIP(conn.RemoteAddr()))
 		s.mesh.RecordProbeSuccess(name, 10*time.Millisecond)
 		s.logger.Printf("[uplink] connected via %s from %s", ep.Protocol, conn.RemoteAddr())
 		go s.readUplink(up)
@@ -384,7 +399,7 @@ func (s *Server) removeUplink(target *uplink) {
 	n := len(s.uplinks)
 	s.mu.Unlock()
 	rtt, proto := bestLinkInfo(s.mesh)
-	writeLiveState(string(s.cfg.Role), true, n, rtt, proto)
+	writeLiveState(string(s.cfg.Role), true, n, rtt, proto, "")
 }
 
 // Client runs on the Kharej (outside) node and maintains smart Auto-Mesh uplinks to Iran.
@@ -425,24 +440,24 @@ func (c *Client) Run(ctx context.Context) error {
 			c.maintainEndpoint(ctx, t, e)
 		}(tr, ep)
 	}
-	writeLiveState(string(c.cfg.Role), true, 0, 0, "")
+	writeLiveState(string(c.cfg.Role), true, 0, 0, "", "")
 	go func() {
 		tk := time.NewTicker(3 * time.Second)
 		defer tk.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				writeLiveState(string(c.cfg.Role), false, 0, 0, "")
+				writeLiveState(string(c.cfg.Role), false, 0, 0, "", "")
 				return
 			case <-tk.C:
 				rtt, proto := bestLinkInfo(c.mesh)
-				writeLiveState(string(c.cfg.Role), true, int(c.connected.Load()), rtt, proto)
+				writeLiveState(string(c.cfg.Role), true, int(c.connected.Load()), rtt, proto, "")
 			}
 		}
 	}()
 	<-ctx.Done()
 	wg.Wait()
-	writeLiveState(string(c.cfg.Role), false, 0, 0, "")
+	writeLiveState(string(c.cfg.Role), false, 0, 0, "", "")
 	return nil
 }
 
@@ -471,10 +486,10 @@ func (c *Client) maintainEndpoint(ctx context.Context, tr protocol.Transport, ep
 		c.mesh.RecordProbeSuccess(name, time.Since(start))
 		c.logger.Printf("[connected] %-12s %s", tr.Spec().DisplayName, ep.Address)
 		rtt, proto := bestLinkInfo(c.mesh)
-		writeLiveState(string(c.cfg.Role), true, int(c.connected.Add(1)), rtt, proto)
+		writeLiveState(string(c.cfg.Role), true, int(c.connected.Add(1)), rtt, proto, "")
 		c.serveConn(ctx, name, conn)
 		rtt, proto = bestLinkInfo(c.mesh)
-		writeLiveState(string(c.cfg.Role), true, int(c.connected.Add(-1)), rtt, proto)
+		writeLiveState(string(c.cfg.Role), true, int(c.connected.Add(-1)), rtt, proto, "")
 		c.mesh.RecordProbeFailure(name)
 	}
 }

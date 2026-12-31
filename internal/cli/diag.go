@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"github.com/SpeedwiT/iT-Tunnel/internal/frame"
 	"github.com/SpeedwiT/iT-Tunnel/internal/mesh"
 	"github.com/SpeedwiT/iT-Tunnel/internal/protocol"
+	"github.com/SpeedwiT/iT-Tunnel/internal/proxy"
 )
 
 type diagResult struct {
@@ -475,28 +478,45 @@ func probeLocalListener(ep config.Endpoint, sp protocol.Spec) diagResult {
 	if sp.Transport == "udp" || sp.Transport == "dns" || sp.Transport == "icmp" {
 		network = "udp"
 	}
-	start := time.Now()
+	listening := false
 	if network == "tcp" {
-		c, err := net.DialTimeout("tcp", target, 1500*time.Millisecond)
-		if err != nil {
-			res.errText = "port not listening"
-			return res
+		if c, e := net.DialTimeout("tcp", target, 1500*time.Millisecond); e == nil {
+			_ = c.Close()
+			listening = true
 		}
-		_ = c.Close()
-		res.ok = true
-		res.avgRTT = time.Since(start)
-		res.quality = "EXCELLENT"
+	} else {
+		if pc, e := net.ListenPacket("udp", ep.Address); e != nil {
+			listening = true
+		} else {
+			_ = pc.Close()
+		}
+	}
+	if !listening {
+		res.errText = "listener inactive"
 		return res
 	}
-	pc, err := net.ListenPacket("udp", ep.Address)
-	if err != nil {
-		res.ok = true
-		res.avgRTT = time.Since(start)
-		res.quality = "GOOD"
-		return res
+
+	res.ok = true
+	res.quality = "GOOD"
+
+	// Measure REAL RTT & loss against the currently connected peer (from live state file)
+	if data, rerr := os.ReadFile(proxy.LiveStatePath); rerr == nil {
+		var st proxy.LiveState
+		if json.Unmarshal(data, &st) == nil && st.PeerIP != "" {
+			res.addr = ep.Address + " <-> " + st.PeerIP
+			if ok, avg, loss := runSystemPing(st.PeerIP, 4); ok {
+				res.avgRTT = avg
+				res.lossPct = loss
+				if loss == 0 && avg < 120*time.Millisecond {
+					res.quality = "EXCELLENT"
+				} else if loss > 35 || avg >= 260*time.Millisecond {
+					res.quality = "DEGRADED"
+				}
+			} else if st.RTTMS > 0 {
+				res.avgRTT = time.Duration(st.RTTMS) * time.Millisecond
+			}
+		}
 	}
-	_ = pc.Close()
-	res.errText = "udp listener inactive"
 	return res
 }
 
