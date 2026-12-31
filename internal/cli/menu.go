@@ -391,6 +391,62 @@ func setupIran(r *bufio.Reader) error {
 	}
 	cfg.Forwards = forwards
 
+	// Protocol selector step (all 6 or custom subset)
+	fmt.Println()
+	boxTop()
+	boxBand(fmt.Sprintf("  %s▸ SELECT PROTOCOLS%s   %sAUTO-MESH OR CUSTOM%s", cWhite+cBold, cReset, cSilver, cReset))
+	boxSep()
+	boxRow(fmt.Sprintf("  %s[A]%s %sAll 6 Protocols%s %s(Recommended Auto-Mesh)%s", cRed+cBold, cReset, cWhite+cBold, cReset, cGray, cReset))
+	boxSep()
+	protoHint := map[string]string{
+		"hyperbbrx":  "UDP  Performance + Adaptive FEC",
+		"quicmasque": "UDP  Performance + 0-RTT Roam",
+		"realitymux": "TCP  Stealth TLS 1.3",
+		"stealthraw": "TCP  Stealth TCP_NODELAY",
+		"ghostdns":   "DNS  Survival Query / TXT",
+		"icmppulse":  "ICMP Survival Echo / UDP",
+	}
+	for i, ep := range cfg.Endpoints {
+		boxRow(fmt.Sprintf("  %s[%d]%s %-12s %s%s%s", cRed+cBold, i+1, cReset, ep.Protocol, cGray, protoHint[ep.Protocol], cReset))
+	}
+	boxBot()
+
+	selectedCount := len(cfg.Endpoints)
+	for {
+		fmt.Printf("\n  %s▸%s Select protocol(s) %s(e.g. A, or 1,3,4) [default: A]%s: ", cRed+cBold, cReset, cGray, cReset)
+		psel := strings.ToUpper(strings.TrimSpace(readLine(r)))
+		if psel == "" || psel == "A" || psel == "ALL" {
+			for i := range cfg.Endpoints {
+				cfg.Endpoints[i].Enabled = true
+			}
+			selectedCount = len(cfg.Endpoints)
+			break
+		}
+		enabled := make(map[int]bool)
+		valid := true
+		for _, tok := range strings.Split(psel, ",") {
+			t := strings.TrimSpace(tok)
+			if t == "" {
+				continue
+			}
+			n, e := strconv.Atoi(t)
+			if e != nil || n < 1 || n > len(cfg.Endpoints) {
+				valid = false
+				break
+			}
+			enabled[n-1] = true
+		}
+		if !valid || len(enabled) == 0 {
+			fmt.Printf("  %s[!] Invalid selection. Enter A or numbers like 1,3,4 (1-%d).%s\n", cRed, len(cfg.Endpoints), cReset)
+			continue
+		}
+		for i := range cfg.Endpoints {
+			cfg.Endpoints[i].Enabled = enabled[i]
+		}
+		selectedCount = len(enabled)
+		break
+	}
+
 	if err := cfg.Save(DefaultConfigPath); err != nil {
 		return err
 	}
@@ -411,6 +467,7 @@ func setupIran(r *bufio.Reader) error {
 	boxBand(fmt.Sprintf("  %s[✓] IRAN NODE CONFIGURED%s", cWhite+cBold, cReset))
 	boxSep()
 	boxRow(fmt.Sprintf("  Config   : %s%s%s", cWhite, DefaultConfigPath, cReset))
+	boxRow(fmt.Sprintf("  Protos   : %s%d/%d enabled%s", cSilver, selectedCount, len(cfg.Endpoints), cReset))
 	boxRow(fmt.Sprintf("  Forwards : %s%s%s %s(auto 0.0.0.0 -> 127.0.0.1)%s", cSilver, strings.Join(portSummary, ", "), cReset, cGray, cReset))
 	boxRow(fmt.Sprintf("  Start    : %ssudo ittunnel server%s", cRed+cBold, cReset))
 	boxBot()

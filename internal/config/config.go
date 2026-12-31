@@ -179,7 +179,7 @@ func (c *Config) ShareLink(publicHost string) (string, error) {
 	if len(host) > 255 {
 		return "", errors.New("host too long for compact share link")
 	}
-	buf := make([]byte, 0, 1+2+1+len(pskBytes)+1+len(host))
+	buf := make([]byte, 0, 1+2+1+len(pskBytes)+1+len(host)+1)
 	buf = append(buf, 0x02)
 	var bp [2]byte
 	binary.BigEndian.PutUint16(bp[:], basePort)
@@ -188,6 +188,23 @@ func (c *Config) ShareLink(publicHost string) (string, error) {
 	buf = append(buf, pskBytes...)
 	buf = append(buf, byte(len(host)))
 	buf = append(buf, host...)
+	// Optional trailing 1-byte bitmask of enabled protocols (in standard order)
+	order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse"}
+	var mask byte
+	for _, ep := range c.Endpoints {
+		if !ep.Enabled {
+			continue
+		}
+		for bit, name := range order {
+			if ep.Protocol == name {
+				mask |= 1 << uint(bit)
+			}
+		}
+	}
+	if mask == 0 {
+		mask = 0x3F
+	}
+	buf = append(buf, mask)
 	return "iT-Tunnel://" + base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
@@ -226,11 +243,26 @@ func ParseShareLink(link string) (*Config, error) {
 			return nil, errors.New("corrupt compact link (host)")
 		}
 		host := string(raw[off : off+hostLen])
+		off += hostLen
 		cfg, err := DefaultConfig(RoleKharej, host, basePort)
 		if err != nil {
 			return nil, err
 		}
 		cfg.PSK = pskHex
+		// Apply optional trailing 1-byte enabled-protocol bitmask
+		if off < len(raw) {
+			mask := raw[off]
+			if mask != 0 {
+				order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse"}
+				for i := range cfg.Endpoints {
+					for bit, name := range order {
+						if cfg.Endpoints[i].Protocol == name {
+							cfg.Endpoints[i].Enabled = (mask & (1 << uint(bit))) != 0
+						}
+					}
+				}
+			}
+		}
 		// Keep ghostdns on port 5353 with the same host
 		for i := range cfg.Endpoints {
 			cfg.Endpoints[i].Address = replaceHost(cfg.Endpoints[i].Address, host)
