@@ -176,16 +176,15 @@ func RunMenu(version string) error {
 
 		menuItem("1", "Iran Server Setup", "Entry node + share link")
 		menuItem("2", "Kharej Client Setup", "Connect via iT-Tunnel://")
-		menuItem("3", "Config Status", "Endpoints & port forwards")
-		menuItem("4", "Edit Tunnel & Ports", "Transports, ports & MTU")
-		menuItem("5", "Test Server & Link", "Ping, jitter, loss & DL")
-		menuItem("6", "Update", "SHA-256 verified update")
-		menuItem("7", "Uninstall", "Remove binary & all data")
+		menuItem("3", "Edit Tunnel & Ports", "Status, transports & ports")
+		menuItem("4", "Test Server & Link", "Ping, jitter, loss & DL")
+		menuItem("5", "Update", "SHA-256 verified update")
+		menuItem("6", "Uninstall", "Remove binary & all data")
 		boxSep()
 		menuItemExit("0", "Exit", "Close iT Tunnel menu")
 		boxBot()
 
-		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-7]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
+		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-6]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
 
 		choice, _ := r.ReadString('\n')
 		choice = strings.TrimSpace(choice)
@@ -203,18 +202,15 @@ func RunMenu(version string) error {
 			}
 			pause(r)
 		case "3":
-			showStatus()
-			pause(r)
-		case "4":
 			manageTunnel(r)
-		case "5":
+		case "4":
 			RunDiagnosticsMenu(r, DefaultConfigPath)
-		case "6":
+		case "5":
 			if err := RunUpdater(r, version, false); err != nil {
 				printErrorBox(err.Error())
 			}
 			pause(r)
-		case "7":
+		case "6":
 			if uninstallProject(r) {
 				return nil
 			}
@@ -223,7 +219,7 @@ func RunMenu(version string) error {
 			fmt.Printf("  %s[%s■%s] %sSession closed.%s\n\n", cGray, cRed, cGray, cSilver, cReset)
 			return nil
 		default:
-			fmt.Printf("  %s[!] Invalid selection — enter a digit between 0 and 7.%s\n", cRed, cReset)
+			fmt.Printf("  %s[!] Invalid selection — enter a digit between 0 and 6.%s\n", cRed, cReset)
 			time.Sleep(850 * time.Millisecond)
 		}
 	}
@@ -561,28 +557,32 @@ func manageTunnel(r *bufio.Reader) {
 			cWhite, cfg.MTU, cReset,
 			cWhite, len(cfg.Forwards), cReset))
 		boxSep()
-		menuItem("1", "Manage Transports", "Toggle, port, prio, domain")
-		menuItem("2", "Manage Port Forwards", "Add, edit, or delete ports")
-		menuItem("3", "Edit Tunnel Settings", "Auto-Mesh, MTU, probe ms")
-		menuItem("4", "Delete Tunnel Config", "Remove config & reset node")
+		menuItem("1", "Config Status", "Endpoints & port forwards")
+		menuItem("2", "Manage Transports", "Toggle, port, prio, domain")
+		menuItem("3", "Manage Port Forwards", "Add, edit, or delete ports")
+		menuItem("4", "Edit Tunnel Settings", "Auto-Mesh, MTU, probe ms")
+		menuItem("5", "Delete Tunnel Config", "Remove config & reset node")
 		boxSep()
 		menuItemExit("0", "Back", "Return to main menu")
 		boxBot()
 
-		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-4]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
+		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-5]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
 		ch, _ := r.ReadString('\n')
 		ch = strings.TrimSpace(ch)
 		fmt.Println()
 
 		switch ch {
 		case "1":
-			manageTransports(r, cfg)
+			showStatus()
+			pause(r)
 		case "2":
-			manageForwards(r, cfg)
+			manageTransports(r, cfg)
 		case "3":
+			manageForwards(r, cfg)
+		case "4":
 			editTunnelSettings(r, cfg)
 			pause(r)
-		case "4":
+		case "5":
 			if deleteTunnelConfig(r) {
 				pause(r)
 				return
@@ -591,7 +591,7 @@ func manageTunnel(r *bufio.Reader) {
 		case "0":
 			return
 		default:
-			fmt.Printf("  %s[!] Invalid option — enter 0-4.%s\n", cRed, cReset)
+			fmt.Printf("  %s[!] Invalid option — enter 0-5.%s\n", cRed, cReset)
 			time.Sleep(700 * time.Millisecond)
 		}
 	}
