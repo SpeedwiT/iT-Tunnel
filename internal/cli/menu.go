@@ -159,12 +159,13 @@ func RunMenu(version string) error {
 		menuItem("2", "Kharej Client Setup", "Connect via ittunnel://")
 		menuItem("3", "List Protocols", "6 smart transport layers")
 		menuItem("4", "Config Status", "Endpoints & port forwards")
-		menuItem("5", "Self-Benchmark", "Adaptive FEC & Safe-MSS")
+		menuItem("5", "Edit / Delete Tunnel", "Ports, transports & reset")
+		menuItem("6", "Self-Benchmark", "Adaptive FEC & Safe-MSS")
 		boxSep()
 		menuItemExit("0", "Exit", "Close iT Tunnel menu")
 		boxBot()
 
-		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-5]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
+		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-6]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
 
 		choice, _ := r.ReadString('\n')
 		choice = strings.TrimSpace(choice)
@@ -188,13 +189,15 @@ func RunMenu(version string) error {
 			showStatus()
 			pause(r)
 		case "5":
+			manageTunnel(r)
+		case "6":
 			runBenchMenu()
 			pause(r)
 		case "0":
 			fmt.Printf("  %s[%s■%s] %sSession closed.%s\n\n", cGray, cRed, cGray, cSilver, cReset)
 			return nil
 		default:
-			fmt.Printf("  %s[!] Invalid selection — enter a digit between 0 and 5.%s\n", cRed, cReset)
+			fmt.Printf("  %s[!] Invalid selection — enter a digit between 0 and 6.%s\n", cRed, cReset)
 			time.Sleep(850 * time.Millisecond)
 		}
 	}
@@ -364,6 +367,300 @@ func showStatus() {
 		}
 	}
 	boxBot()
+}
+
+func manageTunnel(r *bufio.Reader) {
+	for {
+		cfg, err := config.Load(DefaultConfigPath)
+		if err != nil {
+			printErrorBox("No tunnel config found. Create one via [1] or [2] first.")
+			pause(r)
+			return
+		}
+		clearScreen()
+		boxTop()
+		boxBand(fmt.Sprintf("  %s▸ MANAGE TUNNEL%s   %sTRANSPORTS • PORTS • RESET%s", cWhite+cBold, cReset, cSilver, cReset))
+		boxSep()
+		boxRow(fmt.Sprintf("  Role: %s%s%s  │  Mesh: %s%v%s  │  MTU: %s%d%s  │  Forwards: %s%d%s",
+			cRed+cBold, strings.ToUpper(string(cfg.Role)), cReset,
+			cWhite, cfg.AutoMesh, cReset,
+			cWhite, cfg.MTU, cReset,
+			cWhite, len(cfg.Forwards), cReset))
+		boxSep()
+		menuItem("1", "Manage Transports", "Toggle, port, prio, domain")
+		menuItem("2", "Manage Port Forwards", "Add, edit, or delete ports")
+		menuItem("3", "Edit Tunnel Settings", "Auto-Mesh, MTU, probe ms")
+		menuItem("4", "Delete Tunnel Config", "Remove config & reset node")
+		boxSep()
+		menuItemExit("0", "Back", "Return to main menu")
+		boxBot()
+
+		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-4]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
+		ch, _ := r.ReadString('\n')
+		ch = strings.TrimSpace(ch)
+		fmt.Println()
+
+		switch ch {
+		case "1":
+			manageTransports(r, cfg)
+		case "2":
+			manageForwards(r, cfg)
+		case "3":
+			editTunnelSettings(r, cfg)
+			pause(r)
+		case "4":
+			if deleteTunnelConfig(r) {
+				pause(r)
+				return
+			}
+			pause(r)
+		case "0":
+			return
+		default:
+			fmt.Printf("  %s[!] Invalid option — enter 0-4.%s\n", cRed, cReset)
+			time.Sleep(700 * time.Millisecond)
+		}
+	}
+}
+
+func manageTransports(r *bufio.Reader, cfg *config.Config) {
+	for {
+		clearScreen()
+		boxTop()
+		boxBand(fmt.Sprintf("  %s▸ MANAGE TRANSPORTS%s   %sSELECT TO EDIT OR TOGGLE%s", cWhite+cBold, cReset, cSilver, cReset))
+		boxSep()
+		for i, ep := range cfg.Endpoints {
+			state := cRed + "● ON " + cReset
+			if !ep.Enabled {
+				state = cDark + "○ OFF" + cReset
+			}
+			boxRow(fmt.Sprintf("  %s[%d]%s %s  %-11s  %-22s %sp=%d%s",
+				cRed+cBold, i+1, cReset, state, ep.Protocol, ep.Address, cGray, ep.Priority, cReset))
+		}
+		boxSep()
+		menuItemExit("0", "Back", "Return to Manage Tunnel")
+		boxBot()
+
+		fmt.Printf("\n  %s▸%s Select transport %s[1-%d, 0=back]%s %s›%s ", cRed+cBold, cReset, cGray, len(cfg.Endpoints), cReset, cRed, cReset)
+		in, _ := r.ReadString('\n')
+		in = strings.TrimSpace(in)
+		if in == "0" || in == "" {
+			return
+		}
+		idx, err := strconv.Atoi(in)
+		if err != nil || idx < 1 || idx > len(cfg.Endpoints) {
+			fmt.Printf("  %s[!] Invalid index.%s\n", cRed, cReset)
+			time.Sleep(600 * time.Millisecond)
+			continue
+		}
+		ep := &cfg.Endpoints[idx-1]
+		fmt.Println()
+		boxTop()
+		boxBand(fmt.Sprintf("  %s▸ EDIT: %s%s", cWhite+cBold, strings.ToUpper(ep.Protocol), cReset))
+		boxSep()
+		boxRow(fmt.Sprintf("  Address  : %s%s%s", cWhite, ep.Address, cReset))
+		boxRow(fmt.Sprintf("  Enabled  : %v  │  Priority: %d  │  Domain: %s", ep.Enabled, ep.Priority, ep.Domain))
+		boxSep()
+		menuItem("1", "Toggle ON / OFF", "Enable or disable transport")
+		menuItem("2", "Edit Address / Port", "Change host:port binding")
+		menuItem("3", "Edit Priority", "Lower value = higher pref")
+		menuItem("4", "Edit Domain / SNI", "Reality-Mux / Ghost-DNS")
+		menuItem("5", "Delete Transport", "Remove from config")
+		boxSep()
+		menuItemExit("0", "Cancel", "Keep unchanged")
+		boxBot()
+
+		fmt.Printf("\n  %s▸%s Action %s[0-5]%s %s›%s ", cRed+cBold, cReset, cGray, cReset, cRed, cReset)
+		act, _ := r.ReadString('\n')
+		act = strings.TrimSpace(act)
+		switch act {
+		case "1":
+			ep.Enabled = !ep.Enabled
+		case "2":
+			fmt.Printf("  New address (host:port) [%s]: ", ep.Address)
+			v, _ := r.ReadString('\n')
+			v = strings.TrimSpace(v)
+			if v != "" {
+				ep.Address = v
+			}
+		case "3":
+			fmt.Printf("  New priority (1-99) [%d]: ", ep.Priority)
+			v, _ := r.ReadString('\n')
+			if p, e := strconv.Atoi(strings.TrimSpace(v)); e == nil && p >= 1 && p <= 99 {
+				ep.Priority = p
+			}
+		case "4":
+			fmt.Printf("  New domain/SNI [%s]: ", ep.Domain)
+			v, _ := r.ReadString('\n')
+			ep.Domain = strings.TrimSpace(v)
+		case "5":
+			if len(cfg.Endpoints) <= 1 {
+				printErrorBox("Cannot delete the last remaining transport.")
+				pause(r)
+				continue
+			}
+			cfg.Endpoints = append(cfg.Endpoints[:idx-1], cfg.Endpoints[idx:]...)
+		case "0", "":
+			continue
+		default:
+			continue
+		}
+		if err := cfg.Save(DefaultConfigPath); err != nil {
+			printErrorBox(err.Error())
+		} else {
+			fmt.Printf("  %s[✓] Transport updated & saved.%s\n", cRed+cBold, cReset)
+		}
+		pause(r)
+	}
+}
+
+func manageForwards(r *bufio.Reader, cfg *config.Config) {
+	for {
+		clearScreen()
+		boxTop()
+		boxBand(fmt.Sprintf("  %s▸ MANAGE PORT FORWARDS%s   %sADD • EDIT • DELETE%s", cWhite+cBold, cReset, cSilver, cReset))
+		boxSep()
+		if len(cfg.Forwards) == 0 {
+			boxRow(fmt.Sprintf("  %s(no port forwards configured)%s", cGray, cReset))
+		} else {
+			for i, fw := range cfg.Forwards {
+				boxRow(fmt.Sprintf("  %s[%d]%s %s  %s→%s  %s %s(%s)%s",
+					cRed+cBold, i+1, cReset, fw.Listen, cRed, cReset, fw.Target, cGray, fw.Proto, cReset))
+			}
+		}
+		boxSep()
+		menuItem("A", "Add Port Forward", "New listen -> target rule")
+		menuItem("E", "Edit Port Forward", "Modify an existing rule")
+		menuItem("D", "Delete Port Forward", "Remove a forward rule")
+		boxSep()
+		menuItemExit("0", "Back", "Return to Manage Tunnel")
+		boxBot()
+
+		fmt.Printf("\n  %s▸%s Action %s[A/E/D/0]%s %s›%s ", cRed+cBold, cReset, cGray, cReset, cRed, cReset)
+		act := strings.ToUpper(strings.TrimSpace(readLine(r)))
+		switch act {
+		case "A":
+			fmt.Printf("  Listen address (e.g. 0.0.0.0:2083): ")
+			l := strings.TrimSpace(readLine(r))
+			fmt.Printf("  Target address (e.g. 127.0.0.1:2083): ")
+			t := strings.TrimSpace(readLine(r))
+			if l != "" && t != "" {
+				if !strings.Contains(l, ":") {
+					l = "0.0.0.0:" + l
+				}
+				cfg.Forwards = append(cfg.Forwards, config.Forward{Listen: l, Target: t, Proto: "tcp"})
+				if err := cfg.Save(DefaultConfigPath); err != nil {
+					printErrorBox(err.Error())
+				} else {
+					fmt.Printf("  %s[✓] Port forward added & saved.%s\n", cRed+cBold, cReset)
+				}
+			}
+			pause(r)
+		case "E":
+			if len(cfg.Forwards) == 0 {
+				continue
+			}
+			fmt.Printf("  Rule number to edit [1-%d]: ", len(cfg.Forwards))
+			idx, err := strconv.Atoi(strings.TrimSpace(readLine(r)))
+			if err != nil || idx < 1 || idx > len(cfg.Forwards) {
+				continue
+			}
+			fw := &cfg.Forwards[idx-1]
+			fmt.Printf("  Listen [%s]: ", fw.Listen)
+			if v := strings.TrimSpace(readLine(r)); v != "" {
+				if !strings.Contains(v, ":") {
+					v = "0.0.0.0:" + v
+				}
+				fw.Listen = v
+			}
+			fmt.Printf("  Target [%s]: ", fw.Target)
+			if v := strings.TrimSpace(readLine(r)); v != "" {
+				fw.Target = v
+			}
+			if err := cfg.Save(DefaultConfigPath); err != nil {
+				printErrorBox(err.Error())
+			} else {
+				fmt.Printf("  %s[✓] Port forward updated & saved.%s\n", cRed+cBold, cReset)
+			}
+			pause(r)
+		case "D":
+			if len(cfg.Forwards) == 0 {
+				continue
+			}
+			fmt.Printf("  Rule number to delete [1-%d]: ", len(cfg.Forwards))
+			idx, err := strconv.Atoi(strings.TrimSpace(readLine(r)))
+			if err != nil || idx < 1 || idx > len(cfg.Forwards) {
+				continue
+			}
+			cfg.Forwards = append(cfg.Forwards[:idx-1], cfg.Forwards[idx:]...)
+			if err := cfg.Save(DefaultConfigPath); err != nil {
+				printErrorBox(err.Error())
+			} else {
+				fmt.Printf("  %s[✓] Port forward deleted & saved.%s\n", cRed+cBold, cReset)
+			}
+			pause(r)
+		case "0", "":
+			return
+		}
+	}
+}
+
+func editTunnelSettings(r *bufio.Reader, cfg *config.Config) {
+	boxTop()
+	boxBand(fmt.Sprintf("  %s▸ EDIT TUNNEL SETTINGS%s", cWhite+cBold, cReset))
+	boxSep()
+	boxRow(fmt.Sprintf("  Name: %s  │  Auto-Mesh: %v  │  MTU: %d  │  Probe: %dms", cfg.Name, cfg.AutoMesh, cfg.MTU, cfg.ProbeMS))
+	boxBot()
+	fmt.Println()
+	fmt.Printf("  Tunnel name [%s]: ", cfg.Name)
+	if v := strings.TrimSpace(readLine(r)); v != "" {
+		cfg.Name = v
+	}
+	fmt.Printf("  Auto-Mesh failover (on/off) [%v]: ", cfg.AutoMesh)
+	switch strings.ToLower(strings.TrimSpace(readLine(r))) {
+	case "on", "true", "1", "yes":
+		cfg.AutoMesh = true
+	case "off", "false", "0", "no":
+		cfg.AutoMesh = false
+	}
+	fmt.Printf("  Path MTU (576-1500) [%d]: ", cfg.MTU)
+	if v, err := strconv.Atoi(strings.TrimSpace(readLine(r))); err == nil && v >= 576 && v <= 1500 {
+		cfg.MTU = v
+	}
+	fmt.Printf("  Probe interval ms (500-10000) [%d]: ", cfg.ProbeMS)
+	if v, err := strconv.Atoi(strings.TrimSpace(readLine(r))); err == nil && v >= 500 && v <= 10000 {
+		cfg.ProbeMS = v
+	}
+	if err := cfg.Save(DefaultConfigPath); err != nil {
+		printErrorBox(err.Error())
+	} else {
+		fmt.Printf("\n  %s[✓] Tunnel settings saved (SafeMSS=%d).%s\n", cRed+cBold, mesh.SafeMSS(cfg.MTU), cReset)
+	}
+}
+
+func deleteTunnelConfig(r *bufio.Reader) bool {
+	boxTop()
+	boxBand(fmt.Sprintf("  %s[!] DELETE TUNNEL CONFIG%s", cWhite+cBold, cReset))
+	boxSep()
+	boxRow(fmt.Sprintf("  Target: %s%s%s", cRed, DefaultConfigPath, cReset))
+	boxRow(fmt.Sprintf("  %sThis removes all transports, keys, and port forwards.%s", cGray, cReset))
+	boxBot()
+	fmt.Printf("\n  Type %sDELETE%s to confirm: ", cRed+cBold, cReset)
+	if strings.TrimSpace(readLine(r)) != "DELETE" {
+		fmt.Printf("  %sCanceled — configuration kept intact.%s\n", cGray, cReset)
+		return false
+	}
+	if err := os.Remove(DefaultConfigPath); err != nil {
+		printErrorBox(err.Error())
+		return false
+	}
+	fmt.Printf("  %s[✓] Tunnel configuration deleted.%s\n", cRed+cBold, cReset)
+	return true
+}
+
+func readLine(r *bufio.Reader) string {
+	s, _ := r.ReadString('\n')
+	return s
 }
 
 func runBenchMenu() {
