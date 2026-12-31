@@ -30,6 +30,8 @@ const (
 	cRedDim  = "\033[38;5;88m"  // dark blood border
 	cRedBg   = "\033[48;5;52m"  // deep black-red header band
 	cBadgeBg = "\033[48;5;124m" // keycap red badge
+	cGreen   = "\033[38;5;46m"  // live emerald green (ACTIVE)
+	cYellow  = "\033[38;5;220m" // live amber yellow (WAITING)
 	cWhite   = "\033[38;5;255m" // crisp white
 	cSilver  = "\033[38;5;250m" // soft white
 	cGray    = "\033[38;5;244m" // muted slate
@@ -135,17 +137,17 @@ func printStatusBar() {
 			enabled++
 		}
 	}
-	stateDot := cGray + "○" + cReset
-	stateTxt := cGray + "OFFLINE" + cReset
+	stateDot := cRed + "○" + cReset
+	stateTxt := cRed + cBold + "OFFLINE" + cReset
 	if data, rerr := os.ReadFile(proxy.LiveStatePath); rerr == nil {
 		var st proxy.LiveState
 		if json.Unmarshal(data, &st) == nil && time.Now().Unix()-st.UpdatedAt <= 12 && st.Running {
 			if st.Connected > 0 {
-				stateDot = cRed + "●" + cReset
-				stateTxt = cWhite + cBold + "ACTIVE" + cReset
+				stateDot = cGreen + "●" + cReset
+				stateTxt = cGreen + cBold + "ACTIVE" + cReset
 			} else {
-				stateDot = cRedMid + "◐" + cReset
-				stateTxt = cSilver + "WAITING" + cReset
+				stateDot = cYellow + "◐" + cReset
+				stateTxt = cYellow + cBold + "WAITING" + cReset
 			}
 		}
 	}
