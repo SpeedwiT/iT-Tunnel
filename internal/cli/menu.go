@@ -523,12 +523,42 @@ func showStatus() {
 	boxRow(fmt.Sprintf("  Name: %s%s%s  │  Mesh: %v  │  MTU: %d  │  SafeMSS: %d",
 		cWhite+cBold, cfg.Name, cReset, cfg.AutoMesh, cfg.MTU, mesh.SafeMSS(cfg.MTU)))
 	boxSep()
-	for _, ep := range cfg.Endpoints {
-		state := cRed + "● ON " + cReset
-		if !ep.Enabled {
-			state = cDark + "○ OFF" + cReset
+	var live proxy.LiveState
+	liveFresh := false
+	if data, rerr := os.ReadFile(proxy.LiveStatePath); rerr == nil {
+		if json.Unmarshal(data, &live) == nil && time.Now().Unix()-live.UpdatedAt <= 12 && live.Running {
+			liveFresh = true
 		}
-		boxRow(fmt.Sprintf("  %s  %s%-12s%s  %-26s  %sprio=%d%s", state, cWhite+cBold, protoDisplayName(ep.Protocol), cReset, ep.Address, cGray, ep.Priority, cReset))
+	}
+	shown := 0
+	for _, ep := range cfg.Endpoints {
+		if !ep.Enabled {
+			continue
+		}
+		shown++
+		state := cRed + "○ OFF" + cReset
+		pingTxt := cGray + "ping: --" + cReset
+		if liveFresh && live.Connected > 0 {
+			state = cGreen + cBold + "● ON " + cReset
+			if live.RTTMS > 0 {
+				pCol := cGreen + cBold
+				if live.RTTMS >= 180 {
+					pCol = cRed + cBold
+				} else if live.RTTMS >= 90 {
+					pCol = cYellow + cBold
+				}
+				pingTxt = fmt.Sprintf("ping: %s%dms%s", pCol, live.RTTMS, cReset)
+			} else {
+				pingTxt = fmt.Sprintf("ping: %sactive%s", cGreen, cReset)
+			}
+		} else if liveFresh {
+			state = cYellow + cBold + "◐ WAIT" + cReset
+			pingTxt = cYellow + "waiting peer" + cReset
+		}
+		boxRow(fmt.Sprintf("  %s  %s%-12s%s  %-18s  %s", state, cWhite+cBold, protoDisplayName(ep.Protocol), cReset, ep.Address, pingTxt))
+	}
+	if shown == 0 {
+		boxRow(fmt.Sprintf("  %s(no active protocol selected)%s", cGray, cReset))
 	}
 	if len(cfg.Forwards) > 0 {
 		boxSep()
