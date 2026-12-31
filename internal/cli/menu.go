@@ -330,6 +330,16 @@ func parseForwardPorts(raw string) ([]config.Forward, error) {
 	return out, nil
 }
 
+func protoDisplayName(name string) string {
+	if tr, err := protocol.Get(name); err == nil {
+		return tr.Spec().DisplayName
+	}
+	if name == "" {
+		return name
+	}
+	return strings.ToUpper(name[:1]) + name[1:]
+}
+
 func setupIran(r *bufio.Reader) error {
 	boxTop()
 	boxBand(fmt.Sprintf("  %s▸ IRAN SERVER SETUP%s   %sEntry Node Configuration%s", cWhite+cBold, cReset, cSilver, cReset))
@@ -399,7 +409,7 @@ func setupIran(r *bufio.Reader) error {
 		"icmppulse":  "ICMP Survival Echo / UDP",
 	}
 	for i, ep := range cfg.Endpoints {
-		boxRow(fmt.Sprintf("  %s[%d]%s %-12s %s%s%s", cRed+cBold, i+1, cReset, ep.Protocol, cGray, protoHint[ep.Protocol], cReset))
+		boxRow(fmt.Sprintf("  %s[%d]%s %s%-12s%s %s%s%s", cRed+cBold, i+1, cReset, cWhite+cBold, protoDisplayName(ep.Protocol), cReset, cGray, protoHint[ep.Protocol], cReset))
 	}
 	boxBot()
 
@@ -522,7 +532,7 @@ func showStatus() {
 		if !ep.Enabled {
 			state = cDark + "○ OFF" + cReset
 		}
-		boxRow(fmt.Sprintf("  %s  %-12s  %-26s  %sprio=%d%s", state, ep.Protocol, ep.Address, cGray, ep.Priority, cReset))
+		boxRow(fmt.Sprintf("  %s  %s%-12s%s  %-26s  %sprio=%d%s", state, cWhite+cBold, protoDisplayName(ep.Protocol), cReset, ep.Address, cGray, ep.Priority, cReset))
 	}
 	if len(cfg.Forwards) > 0 {
 		boxSep()
@@ -598,8 +608,8 @@ func manageTransports(r *bufio.Reader, cfg *config.Config) {
 			if !ep.Enabled {
 				state = cDark + "○ OFF" + cReset
 			}
-			boxRow(fmt.Sprintf("  %s[%d]%s %s  %-11s  %-22s %sp=%d%s",
-				cRed+cBold, i+1, cReset, state, ep.Protocol, ep.Address, cGray, ep.Priority, cReset))
+			boxRow(fmt.Sprintf("  %s[%d]%s %s  %s%-12s%s  %-21s %sp=%d%s",
+				cRed+cBold, i+1, cReset, state, cWhite+cBold, protoDisplayName(ep.Protocol), cReset, ep.Address, cGray, ep.Priority, cReset))
 		}
 		boxSep()
 		menuItemExit("0", "Back", "Return to Manage Tunnel")
