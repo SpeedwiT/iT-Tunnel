@@ -515,6 +515,9 @@ func probeLocalListener(ep config.Endpoint, sp protocol.Spec) diagResult {
 			} else if st.RTTMS > 0 {
 				res.avgRTT = time.Duration(st.RTTMS) * time.Millisecond
 			}
+			if st.DLMbps > 0 {
+				res.dlMbps = st.DLMbps
+			}
 		}
 	}
 	return res
@@ -575,11 +578,12 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 	res.lossPct = float64(lost) / float64(rounds) * 100.0
 	res.ok = true
 
-	chunkSize := 8192
+	chunkSize := 12288
+	bursts := 16
 	if tr.Spec().Survival {
 		chunkSize = 512
+		bursts = 4
 	}
-	const bursts = 4
 	dlPayload := make([]byte, chunkSize)
 	dlStart := time.Now()
 	rxBytes := 0
