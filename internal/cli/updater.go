@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/SpeedwiT/iT-Tunnel/internal/config"
 )
 
 const ghLatestReleaseURL = "https://api.github.com/repos/SpeedwiT/iT-Tunnel/releases/latest"
@@ -144,9 +146,17 @@ func RunUpdater(r *bufio.Reader, currentVersion string, autoConfirm bool) error 
 	}
 	_ = os.Remove(backup)
 
-	// Automatically restart background systemd service if active.
+	// Automatically ensure systemd unit is enabled on boot & restart service.
 	svcNote := "Restart running server/client service to apply."
-	if _, lerr := exec.LookPath("systemctl"); lerr == nil {
+	if cfg, cerr := config.Load(DefaultConfigPath); cerr == nil {
+		role := "server"
+		if cfg.Role == config.RoleKharej {
+			role = "client"
+		}
+		if err := InstallAndStartService(role); err == nil {
+			svcNote = "Systemd service enabled on boot & restarted."
+		}
+	} else if _, lerr := exec.LookPath("systemctl"); lerr == nil {
 		if exec.Command("systemctl", "is-active", "--quiet", "ittunnel.service").Run() == nil {
 			if exec.Command("systemctl", "restart", "ittunnel.service").Run() == nil {
 				svcNote = "Background service restarted automatically."

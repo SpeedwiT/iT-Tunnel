@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/SpeedwiT/iT-Tunnel/internal/config"
@@ -578,29 +579,55 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 	res.lossPct = float64(lost) / float64(rounds) * 100.0
 	res.ok = true
 
-	chunkSize := 16384 // MaxFramePayload
-	bursts := 640      // 640 * 16KB = 10 MB real speed test
+	// Full-duplex pipelined speed test (1000-byte datagram-safe chunks so every
+	// frame fits inside a single IXP UDP MTU with zero fragmentation).
+	chunkSize := 1000
+	totalTarget := 10 * 1024 * 1024 // 10 MB
+	maxTestDur := 8 * time.Second
 	if tr.Spec().Survival {
-		chunkSize = 512
-		bursts = 32 // keep survival transports fast & light
+		chunkSize = 256
+		totalTarget = 32 * 1024
+		maxTestDur = 5 * time.Second
 	}
+	bursts := totalTarget / chunkSize
 	dlPayload := make([]byte, chunkSize)
 	dlStart := time.Now()
-	rxBytes := 0
+	var rxBytes atomic.Int64
+	doneCh := make(chan struct{})
+
+	go func() {
+		defer close(doneCh)
+		for i := 0; i < bursts; i++ {
+			if time.Since(dlStart) >= maxTestDur {
+				return
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			f, err := readMuxFrame(conn)
+			if err != nil {
+				return
+			}
+			if f.Type == frame.TypeProbeAck {
+				rxBytes.Add(int64(len(f.Payload)))
+			}
+		}
+	}()
+
 	for i := 0; i < bursts; i++ {
-		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+		if time.Since(dlStart) >= maxTestDur {
+			break
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		if err := writeMuxFrame(conn, frame.Frame{Type: frame.TypeProbe, Seq: uint32(100 + i), Payload: dlPayload}); err != nil {
 			break
 		}
-		f, err := readMuxFrame(conn)
-		if err != nil || f.Type != frame.TypeProbeAck {
-			break
-		}
-		rxBytes += len(f.Payload)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(1500 * time.Millisecond):
 	}
 	dlDur := time.Since(dlStart)
-	if rxBytes > 0 && dlDur > 0 {
-		res.dlMbps = (float64(rxBytes) * 8.0) / (dlDur.Seconds() * 1_000_000.0)
+	if got := rxBytes.Load(); got > 0 && dlDur > 0 {
+		res.dlMbps = (float64(got) * 8.0) / (dlDur.Seconds() * 1_000_000.0)
 	}
 
 	switch {
