@@ -381,6 +381,31 @@ func RunDiagnostics(cfgPath string) error {
 		return fmt.Errorf("no config found at %s (use [1] Probe Remote Server before setup)", cfgPath)
 	}
 
+	// On Iran server, require a live connected peer before showing ping/speed diagnostics.
+	if cfg.Role == config.RoleIran {
+		var st proxy.LiveState
+		connected := false
+		statusLabel := "OFFLINE (service is stopped)"
+		if data, rerr := os.ReadFile(proxy.LiveStatePath); rerr == nil {
+			if json.Unmarshal(data, &st) == nil && time.Now().Unix()-st.UpdatedAt <= 12 && st.Running {
+				if st.Connected > 0 && st.PeerIP != "" {
+					connected = true
+				} else {
+					statusLabel = "WAITING (no Kharej peer connected yet)"
+				}
+			}
+		}
+		if !connected {
+			boxTop()
+			boxBand(fmt.Sprintf("  %s[!] NOT CONNECTED%s   %sDIAGNOSTICS UNAVAILABLE%s", cWhite+cBold, cReset, cSilver, cReset))
+			boxSep()
+			boxRow(fmt.Sprintf("  Status : %s%s%s", cYellow+cBold, statusLabel, cReset))
+			boxRow(fmt.Sprintf("  %sConnect your Kharej node first, then retry this test.%s", cGray, cReset))
+			boxBot()
+			return nil
+		}
+	}
+
 	boxTop()
 	boxBand(fmt.Sprintf("  %s▸ SERVER & PROTOCOL DIAGNOSTICS%s   %sROLE: %s%s", cWhite+cBold, cReset, cSilver, strings.ToUpper(string(cfg.Role)), cReset))
 	boxSep()
