@@ -207,6 +207,63 @@ func runRemoteProbeInteractive(r *bufio.Reader) {
 		}
 	}
 	boxSep()
+	boxRow(fmt.Sprintf("  %s6-Protocol Readiness (based on live probe):%s", cSilver, cReset))
+	tcpOpenMap := make(map[string]tcpRes, len(tcpResults))
+	for _, tr := range tcpResults {
+		tcpOpenMap[tr.port] = tr
+	}
+	for i, sp := range protocol.All() {
+		status := cDark + "WAIT " + cReset
+		detail := "run server to test"
+		switch sp.Name {
+		case "hyperbbrx":
+			if icmpOK && icmpLoss < 15 {
+				status = cWhite + cBold + "READY" + cReset
+				detail = fmt.Sprintf("UDP/7000 est=%dms loss=%.0f%%", icmpAvg.Milliseconds(), icmpLoss)
+			} else if icmpOK {
+				status = cRed + "DEGRD" + cReset
+				detail = fmt.Sprintf("UDP/7000 loss=%.0f%% (FEC on)", icmpLoss)
+			}
+		case "quicmasque":
+			if icmpOK && icmpLoss < 20 {
+				status = cWhite + cBold + "READY" + cReset
+				detail = fmt.Sprintf("UDP/7001 est=%dms 0-RTT", icmpAvg.Milliseconds())
+			}
+		case "realitymux":
+			if tr, ok := tcpOpenMap["7002"]; ok && tr.ok {
+				status = cWhite + cBold + "OPEN " + cReset
+				detail = fmt.Sprintf("TCP/7002 avg=%dms jit=%dms", tr.avg.Milliseconds(), tr.jit.Milliseconds())
+			} else if tr, ok := tcpOpenMap["443"]; ok && tr.ok {
+				status = cWhite + cBold + "READY" + cReset
+				detail = fmt.Sprintf("TCP/443  avg=%dms jit=%dms", tr.avg.Milliseconds(), tr.jit.Milliseconds())
+			} else {
+				detail = "TCP/7002 not open yet"
+			}
+		case "stealthraw":
+			if tr, ok := tcpOpenMap["7003"]; ok && tr.ok {
+				status = cWhite + cBold + "OPEN " + cReset
+				detail = fmt.Sprintf("TCP/7003 avg=%dms jit=%dms", tr.avg.Milliseconds(), tr.jit.Milliseconds())
+			} else {
+				detail = "TCP/7003 not open yet"
+			}
+		case "ghostdns":
+			if dnsErr == nil {
+				status = cSilver + "READY" + cReset
+				detail = fmt.Sprintf("UDP/5353 dns=%dms", dnsDur.Milliseconds())
+			} else {
+				detail = "DNS blocked"
+			}
+		case "icmppulse":
+			if icmpOK {
+				status = cWhite + cBold + "READY" + cReset
+				detail = fmt.Sprintf("ICMP avg=%dms loss=%.0f%%", icmpAvg.Milliseconds(), icmpLoss)
+			} else {
+				detail = "ICMP blocked"
+			}
+		}
+		boxRow(fmt.Sprintf("  %s%d.%s %-11s [%s]  %s%s%s", cRed+cBold, i+1, cReset, sp.DisplayName, status, cGray, detail, cReset))
+	}
+	boxSep()
 	boxBand(fmt.Sprintf("  %s★ RECOMMENDED: %s%s", cWhite+cBold, rec, cReset))
 	boxBot()
 }
