@@ -525,7 +525,7 @@ func probeLocalListener(ep config.Endpoint, sp protocol.Spec) diagResult {
 
 func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Transport) diagResult {
 	res := diagResult{proto: ep.Protocol, display: tr.Spec().DisplayName, addr: ep.Address}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	conn, err := tr.Dial(ctx, ep, cfg)
@@ -578,17 +578,17 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 	res.lossPct = float64(lost) / float64(rounds) * 100.0
 	res.ok = true
 
-	chunkSize := 12288
-	bursts := 16
+	chunkSize := 16384 // MaxFramePayload
+	bursts := 640      // 640 * 16KB = 10 MB real speed test
 	if tr.Spec().Survival {
 		chunkSize = 512
-		bursts = 4
+		bursts = 32 // keep survival transports fast & light
 	}
 	dlPayload := make([]byte, chunkSize)
 	dlStart := time.Now()
 	rxBytes := 0
 	for i := 0; i < bursts; i++ {
-		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 		if err := writeMuxFrame(conn, frame.Frame{Type: frame.TypeProbe, Seq: uint32(100 + i), Payload: dlPayload}); err != nil {
 			break
 		}
