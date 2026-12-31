@@ -87,9 +87,13 @@ func runRemoteProbeInteractive(r *bufio.Reader) {
 	boxBand(fmt.Sprintf("  %s▸ PROBE REMOTE SERVER%s   %sNO CONFIG REQUIRED%s", cWhite+cBold, cReset, cSilver, cReset))
 	boxBot()
 	fmt.Println()
-	fmt.Printf("  %s•%s Enter peer IP or Domain (Iran or Kharej): ", cRed, cReset)
-	host := strings.TrimSpace(readLine(r))
-	if host == "" {
+	host, ok := promptRequired(r, "Enter peer IP or Domain (Iran or Kharej)", func(v string) error {
+		if strings.ContainsAny(v, " \t/") || len(v) < 3 {
+			return fmt.Errorf("invalid IP or domain %q", v)
+		}
+		return nil
+	})
+	if !ok {
 		return
 	}
 	fmt.Printf("  %s•%s Server side %s[1=Iran, 2=Kharej, default: 1]%s: ", cRed, cReset, cGray, cReset)

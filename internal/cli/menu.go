@@ -266,34 +266,81 @@ func wrapText(s string, width int) []string {
 	return lines
 }
 
+func promptRequired(r *bufio.Reader, label string, validate func(string) error) (string, bool) {
+	for {
+		fmt.Printf("  %s•%s %s %s(0 = cancel)%s: ", cRed, cReset, label, cGray, cReset)
+		val := strings.TrimSpace(readLine(r))
+		if val == "0" {
+			fmt.Printf("  %sCanceled.%s\n", cGray, cReset)
+			return "", false
+		}
+		if val == "" {
+			fmt.Printf("  %s[!] This field is required — please enter a value (or 0 to cancel).%s\n", cRed, cReset)
+			continue
+		}
+		if validate != nil {
+			if err := validate(val); err != nil {
+				fmt.Printf("  %s[!] %s%s\n", cRed, err.Error(), cReset)
+				continue
+			}
+		}
+		return val, true
+	}
+}
+
 func setupIran(r *bufio.Reader) error {
 	boxTop()
 	boxBand(fmt.Sprintf("  %s▸ IRAN SERVER SETUP%s   %sEntry Node Configuration%s", cWhite+cBold, cReset, cSilver, cReset))
 	boxBot()
 	fmt.Println()
 
-	fmt.Printf("  %s•%s Public IP or Domain of Iran server: ", cRed, cReset)
-	pubHost, _ := r.ReadString('\n')
-	pubHost = strings.TrimSpace(pubHost)
-
-	fmt.Printf("  %s•%s Base tunnel port %s[default: 7000]%s: ", cRed, cReset, cGray, cReset)
-	portStr, _ := r.ReadString('\n')
-	basePort := 7000
-	if p, err := strconv.Atoi(strings.TrimSpace(portStr)); err == nil && p > 0 && p < 65000 {
-		basePort = p
+	pubHost, ok := promptRequired(r, "Public IP or Domain of Iran server", func(v string) error {
+		if strings.ContainsAny(v, " \t/") || len(v) < 3 {
+			return fmt.Errorf("invalid IP or domain %q", v)
+		}
+		return nil
+	})
+	if !ok {
+		return nil
 	}
 
-	fmt.Printf("  %s•%s Port forward %s(listen:target_ip:target_port) [8443:127.0.0.1:8443]%s: ", cRed, cReset, cGray, cReset)
-	fwStr, _ := r.ReadString('\n')
-	fwStr = strings.TrimSpace(fwStr)
+	basePort := 7000
+	for {
+		fmt.Printf("  %s•%s Base tunnel port %s[default: 7000]%s: ", cRed, cReset, cGray, cReset)
+		portStr := strings.TrimSpace(readLine(r))
+		if portStr == "" {
+			break
+		}
+		p, err := strconv.Atoi(portStr)
+		if err != nil || p < 1 || p >= 65000 {
+			fmt.Printf("  %s[!] Enter a valid port between 1 and 64999.%s\n", cRed, cReset)
+			continue
+		}
+		basePort = p
+		break
+	}
+
 	listenAddr := "0.0.0.0:8443"
 	targetAddr := "127.0.0.1:8443"
-	if fwStr != "" {
-		parts := strings.SplitN(fwStr, ":", 2)
-		if len(parts) == 2 {
-			listenAddr = "0.0.0.0:" + strings.TrimSpace(parts[0])
-			targetAddr = strings.TrimSpace(parts[1])
+	for {
+		fmt.Printf("  %s•%s Port forward %s(listen:target_ip:target_port) [8443:127.0.0.1:8443]%s: ", cRed, cReset, cGray, cReset)
+		fwStr := strings.TrimSpace(readLine(r))
+		if fwStr == "" {
+			break
 		}
+		parts := strings.SplitN(fwStr, ":", 2)
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || !strings.Contains(parts[1], ":") {
+			fmt.Printf("  %s[!] Invalid format. Example: 8443:127.0.0.1:8443%s\n", cRed, cReset)
+			continue
+		}
+		lp, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil || lp < 1 || lp > 65535 {
+			fmt.Printf("  %s[!] Invalid listen port.%s\n", cRed, cReset)
+			continue
+		}
+		listenAddr = fmt.Sprintf("0.0.0.0:%d", lp)
+		targetAddr = strings.TrimSpace(parts[1])
+		break
 	}
 
 	cfg, err := config.DefaultConfig(config.RoleIran, "0.0.0.0", basePort)
@@ -330,11 +377,25 @@ func setupKharej(r *bufio.Reader) error {
 	boxBot()
 	fmt.Println()
 
-	fmt.Printf("  %s•%s Paste %sittunnel://%s share link from Iran server:\n  %s›%s ", cRed, cReset, cWhite+cBold, cReset, cRed, cReset)
-	link, _ := r.ReadString('\n')
-	cfg, err := config.ParseShareLink(strings.TrimSpace(link))
-	if err != nil {
-		return err
+	var cfg *config.Config
+	for {
+		fmt.Printf("  %s•%s Paste %sittunnel://%s share link %s(0 = cancel)%s:\n  %s›%s ", cRed, cReset, cWhite+cBold, cReset, cGray, cReset, cRed, cReset)
+		link := strings.TrimSpace(readLine(r))
+		if link == "0" {
+			fmt.Printf("  %sCanceled.%s\n", cGray, cReset)
+			return nil
+		}
+		if link == "" {
+			fmt.Printf("  %s[!] Share link is required — paste an ittunnel:// link or enter 0 to cancel.%s\n", cRed, cReset)
+			continue
+		}
+		parsed, err := config.ParseShareLink(link)
+		if err != nil {
+			fmt.Printf("  %s[!] Invalid share link: %s%s\n", cRed, err.Error(), cReset)
+			continue
+		}
+		cfg = parsed
+		break
 	}
 	if err := cfg.Save(DefaultConfigPath); err != nil {
 		return err
