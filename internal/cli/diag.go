@@ -474,6 +474,9 @@ func RunDiagnostics(cfgPath string) error {
 				res.lossPct,
 				cWhite+cBold, res.dlMbps, cReset)
 			boxRow(line2)
+			if res.dlMbps == 0 && res.errText != "" {
+				boxRow(fmt.Sprintf("    %sDL note: %s%s", cYellow, trimStr(res.errText, 48), cReset))
+			}
 		} else {
 			boxRow(fmt.Sprintf("    %sReason: %s%s", cGray, trimStr(res.errText, 48), cReset))
 		}
@@ -604,8 +607,9 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 	res.lossPct = float64(lost) / float64(rounds) * 100.0
 	res.ok = true
 
-	// Full-duplex pipelined speed test (1000-byte MTU-safe chunks, paced in
-	// bursts below socket/channel buffer limits so zero frames are dropped).
+	// Full-duplex pipelined speed test.
+	// Try 1000-byte MTU-safe chunks first; if the link drops large UDP datagrams,
+	// automatically probe 480-byte chunks (common Iran IXP UDP threshold).
 	chunkSize := 1000
 	totalTarget := 10 * 1024 * 1024 // 10 MB target
 	maxTestDur := 8 * time.Second
@@ -616,50 +620,62 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 		maxTestDur = 5 * time.Second
 		waveSize = 8
 	}
-	bursts := totalTarget / chunkSize
-	dlPayload := make([]byte, chunkSize)
-	dlStart := time.Now()
-	var rxBytes atomic.Int64
-	var readErr atomic.Bool
-	doneCh := make(chan struct{})
+	runBurst := func(cs int) (int64, time.Duration, string) {
+		bursts := totalTarget / cs
+		dlPayload := make([]byte, cs)
+		dlStart := time.Now()
+		var rxBytes atomic.Int64
+		var errMsg atomic.Value
+		errMsg.Store("")
+		doneCh := make(chan struct{})
 
-	go func() {
-		defer close(doneCh)
+		go func() {
+			defer close(doneCh)
+			for i := 0; i < bursts; i++ {
+				if time.Since(dlStart) >= maxTestDur {
+					return
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(2500 * time.Millisecond))
+				f, err := readMuxFrame(conn)
+				if err != nil {
+					errMsg.Store("read: " + err.Error())
+					return
+				}
+				if f.Type == frame.TypeProbeAck {
+					rxBytes.Add(int64(len(f.Payload)))
+				}
+			}
+		}()
+
 		for i := 0; i < bursts; i++ {
-			if time.Since(dlStart) >= maxTestDur {
-				return
+			if errMsg.Load().(string) != "" || time.Since(dlStart) >= maxTestDur {
+				break
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(2500 * time.Millisecond))
-			f, err := readMuxFrame(conn)
-			if err != nil {
-				readErr.Store(true)
-				return
+			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if err := writeMuxFrame(conn, frame.Frame{Type: frame.TypeProbe, Seq: uint32(100 + i), Payload: dlPayload}); err != nil {
+				errMsg.Store("write: " + err.Error())
+				break
 			}
-			if f.Type == frame.TypeProbeAck {
-				rxBytes.Add(int64(len(f.Payload)))
+			if (i+1)%waveSize == 0 {
+				time.Sleep(15 * time.Millisecond)
 			}
 		}
-	}()
+		select {
+		case <-doneCh:
+		case <-time.After(1500 * time.Millisecond):
+		}
+		return rxBytes.Load(), time.Since(dlStart), errMsg.Load().(string)
+	}
 
-	for i := 0; i < bursts; i++ {
-		if readErr.Load() || time.Since(dlStart) >= maxTestDur {
-			break
-		}
-		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		if err := writeMuxFrame(conn, frame.Frame{Type: frame.TypeProbe, Seq: uint32(100 + i), Payload: dlPayload}); err != nil {
-			break
-		}
-		if (i+1)%waveSize == 0 {
-			time.Sleep(15 * time.Millisecond)
-		}
+	got, dlDur, dlErr := runBurst(chunkSize)
+	if got == 0 && chunkSize > 480 {
+		// Retry with smaller 480-byte datagrams in case IXP filters large UDP packets.
+		got, dlDur, dlErr = runBurst(480)
 	}
-	select {
-	case <-doneCh:
-	case <-time.After(1500 * time.Millisecond):
-	}
-	dlDur := time.Since(dlStart)
-	if got := rxBytes.Load(); got > 0 && dlDur > 0 {
+	if got > 0 && dlDur > 0 {
 		res.dlMbps = (float64(got) * 8.0) / (dlDur.Seconds() * 1_000_000.0)
+	} else if dlErr != "" {
+		res.errText = dlErr
 	}
 
 	switch {
