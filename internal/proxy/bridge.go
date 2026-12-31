@@ -39,7 +39,16 @@ type LiveState struct {
 	UpdatedAt   int64   `json:"updated_at"` // unix seconds
 }
 
-func writeLiveState(role string, running bool, connected int, rttMS int64, dlMbps float64, activeProto, peerIP string) {
+// LiveStatePathFor returns the per-tunnel live state file path.
+func LiveStatePathFor(name string) string {
+	n := strings.TrimSpace(name)
+	if n == "" || n == "main" {
+		return LiveStatePath
+	}
+	return "/tmp/ittunnel-" + n + ".state"
+}
+
+func writeLiveState(name, role string, running bool, connected int, rttMS int64, dlMbps float64, activeProto, peerIP string) {
 	st := LiveState{
 		Role:        role,
 		Running:     running,
@@ -51,7 +60,7 @@ func writeLiveState(role string, running bool, connected int, rttMS int64, dlMbp
 		UpdatedAt:   time.Now().Unix(),
 	}
 	if data, err := json.Marshal(st); err == nil {
-		_ = os.WriteFile(LiveStatePath, data, 0o600)
+		_ = os.WriteFile(LiveStatePathFor(name), data, 0o600)
 	}
 }
 
@@ -254,7 +263,7 @@ func (s *Server) Run(ctx context.Context) error {
 		}(fln, fw.Target)
 	}
 
-	writeLiveState(string(s.cfg.Role), true, 0, 0, 0, "", "")
+	writeLiveState(s.cfg.Name, string(s.cfg.Role), true, 0, 0, 0, "", "")
 	go func() {
 		tk := time.NewTicker(3 * time.Second)
 		defer tk.Stop()
@@ -263,7 +272,7 @@ func (s *Server) Run(ctx context.Context) error {
 		for {
 			select {
 			case <-ctx.Done():
-				writeLiveState(string(s.cfg.Role), false, 0, 0, 0, "", "")
+				writeLiveState(s.cfg.Name, string(s.cfg.Role), false, 0, 0, 0, "", "")
 				return
 			case <-tk.C:
 				s.mu.RLock()
@@ -292,14 +301,14 @@ func (s *Server) Run(ctx context.Context) error {
 					rtt = quickRemoteRTT(rem)
 					peerIP = extractIP(rem)
 				}
-				writeLiveState(string(s.cfg.Role), true, n, rtt, showMbps, proto, peerIP)
+				writeLiveState(s.cfg.Name, string(s.cfg.Role), true, n, rtt, showMbps, proto, peerIP)
 			}
 		}
 	}()
 
 	<-ctx.Done()
 	wg.Wait()
-	writeLiveState(string(s.cfg.Role), false, 0, 0, 0, "", "")
+	writeLiveState(s.cfg.Name, string(s.cfg.Role), false, 0, 0, 0, "", "")
 	return nil
 }
 
@@ -324,7 +333,7 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, ep config.Endp
 		s.uplinks = append(s.uplinks, up)
 		n := len(s.uplinks)
 		s.mu.Unlock()
-		writeLiveState(string(s.cfg.Role), true, n, 0, 0, ep.Protocol, extractIP(conn.RemoteAddr()))
+		writeLiveState(s.cfg.Name, string(s.cfg.Role), true, n, 0, 0, ep.Protocol, extractIP(conn.RemoteAddr()))
 		s.mesh.RecordProbeSuccess(name, 10*time.Millisecond)
 		s.logger.Printf("[uplink] connected via %s from %s", ep.Protocol, conn.RemoteAddr())
 		go s.readUplink(up)
@@ -418,7 +427,7 @@ func (s *Server) removeUplink(target *uplink) {
 	n := len(s.uplinks)
 	s.mu.Unlock()
 	rtt, proto := bestLinkInfo(s.mesh)
-	writeLiveState(string(s.cfg.Role), true, n, rtt, 0, proto, "")
+	writeLiveState(s.cfg.Name, string(s.cfg.Role), true, n, rtt, 0, proto, "")
 }
 
 // Client runs on the Kharej (outside) node and maintains smart Auto-Mesh uplinks to Iran.
@@ -459,24 +468,24 @@ func (c *Client) Run(ctx context.Context) error {
 			c.maintainEndpoint(ctx, t, e)
 		}(tr, ep)
 	}
-	writeLiveState(string(c.cfg.Role), true, 0, 0, 0, "", "")
+	writeLiveState(c.cfg.Name, string(c.cfg.Role), true, 0, 0, 0, "", "")
 	go func() {
 		tk := time.NewTicker(3 * time.Second)
 		defer tk.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				writeLiveState(string(c.cfg.Role), false, 0, 0, 0, "", "")
+				writeLiveState(c.cfg.Name, string(c.cfg.Role), false, 0, 0, 0, "", "")
 				return
 			case <-tk.C:
 				rtt, proto := bestLinkInfo(c.mesh)
-				writeLiveState(string(c.cfg.Role), true, int(c.connected.Load()), rtt, 0, proto, "")
+				writeLiveState(c.cfg.Name, string(c.cfg.Role), true, int(c.connected.Load()), rtt, 0, proto, "")
 			}
 		}
 	}()
 	<-ctx.Done()
 	wg.Wait()
-	writeLiveState(string(c.cfg.Role), false, 0, 0, 0, "", "")
+	writeLiveState(c.cfg.Name, string(c.cfg.Role), false, 0, 0, 0, "", "")
 	return nil
 }
 
@@ -505,10 +514,10 @@ func (c *Client) maintainEndpoint(ctx context.Context, tr protocol.Transport, ep
 		c.mesh.RecordProbeSuccess(name, time.Since(start))
 		c.logger.Printf("[connected] %-12s %s", tr.Spec().DisplayName, ep.Address)
 		rtt, proto := bestLinkInfo(c.mesh)
-		writeLiveState(string(c.cfg.Role), true, int(c.connected.Add(1)), rtt, 0, proto, "")
+		writeLiveState(c.cfg.Name, string(c.cfg.Role), true, int(c.connected.Add(1)), rtt, 0, proto, "")
 		c.serveConn(ctx, name, conn)
 		rtt, proto = bestLinkInfo(c.mesh)
-		writeLiveState(string(c.cfg.Role), true, int(c.connected.Add(-1)), rtt, 0, proto, "")
+		writeLiveState(c.cfg.Name, string(c.cfg.Role), true, int(c.connected.Add(-1)), rtt, 0, proto, "")
 		c.mesh.RecordProbeFailure(name)
 	}
 }

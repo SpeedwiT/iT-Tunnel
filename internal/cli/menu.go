@@ -122,43 +122,77 @@ func printBanner(version string) {
 	boxMid()
 }
 
-func printStatusBar() {
-	cfg, err := config.Load(DefaultConfigPath)
+func readTunnelLive(name string) (proxy.LiveState, bool) {
+	var st proxy.LiveState
+	data, err := os.ReadFile(proxy.LiveStatePathFor(name))
 	if err != nil {
+		return st, false
+	}
+	if json.Unmarshal(data, &st) != nil || time.Now().Unix()-st.UpdatedAt > 12 || !st.Running {
+		return st, false
+	}
+	return st, true
+}
+
+func printStatusBar() {
+	files := listTunnelConfigs()
+	if len(files) == 0 {
 		line := fmt.Sprintf("  %s●%s %sSTATUS:%s %sNOT CONFIGURED%s   %s│%s  %s%s%s",
 			cRed, cReset, cGray, cReset, cRed+cBold, cReset, cDark, cReset, cGray, DefaultConfigPath, cReset)
 		boxBand(line)
 		boxMid()
 		return
 	}
-	enabled := 0
-	for _, ep := range cfg.Endpoints {
-		if ep.Enabled {
-			enabled++
+	activeCount := 0
+	waitingCount := 0
+	role := ""
+	meshOn := false
+	enabledTotal := 0
+	for _, f := range files {
+		c, err := config.Load(f)
+		if err != nil {
+			continue
+		}
+		if role == "" {
+			role = strings.ToUpper(string(c.Role))
+		}
+		if c.AutoMesh {
+			meshOn = true
+		}
+		for _, ep := range c.Endpoints {
+			if ep.Enabled {
+				enabledTotal++
+			}
+		}
+		if st, ok := readTunnelLive(c.Name); ok {
+			if st.Connected > 0 {
+				activeCount++
+			} else {
+				waitingCount++
+			}
 		}
 	}
 	stateDot := cRed + "○" + cReset
 	stateTxt := cRed + cBold + "OFFLINE" + cReset
-	if data, rerr := os.ReadFile(proxy.LiveStatePath); rerr == nil {
-		var st proxy.LiveState
-		if json.Unmarshal(data, &st) == nil && time.Now().Unix()-st.UpdatedAt <= 12 && st.Running {
-			if st.Connected > 0 {
-				stateDot = cGreen + "●" + cReset
-				stateTxt = cGreen + cBold + "ACTIVE" + cReset
-			} else {
-				stateDot = cYellow + "◐" + cReset
-				stateTxt = cYellow + cBold + "WAITING" + cReset
-			}
+	if activeCount > 0 {
+		stateDot = cGreen + "●" + cReset
+		if len(files) > 1 {
+			stateTxt = fmt.Sprintf("%sACTIVE %d/%d%s", cGreen+cBold, activeCount, len(files), cReset)
+		} else {
+			stateTxt = cGreen + cBold + "ACTIVE" + cReset
 		}
+	} else if waitingCount > 0 {
+		stateDot = cYellow + "◐" + cReset
+		stateTxt = cYellow + cBold + "WAITING" + cReset
 	}
 	meshTxt := cWhite + cBold + "ON" + cReset
-	if !cfg.AutoMesh {
+	if !meshOn {
 		meshTxt = cRed + "OFF" + cReset
 	}
-	line := fmt.Sprintf("  %s %s  %s│%s  ROLE: %s%s%s  %s│%s  MESH: %s  %s│%s  LINKS: %s%d/6%s",
+	line := fmt.Sprintf("  %s %s  %s│%s  ROLE: %s%s%s  %s│%s  TUNNELS: %s%d%s  %s│%s  MESH: %s",
 		stateDot, stateTxt, cRedDim, cReset,
-		cRed+cBold, strings.ToUpper(string(cfg.Role)), cReset,
-		cRedDim, cReset, meshTxt, cRedDim, cReset, cWhite+cBold, enabled, cReset)
+		cRed+cBold, role, cReset,
+		cRedDim, cReset, cWhite+cBold, len(files), cReset, cRedDim, cReset, meshTxt)
 	boxBand(line)
 	boxMid()
 }
@@ -612,14 +646,65 @@ func setupKharej(r *bufio.Reader) error {
 }
 
 func showStatus() {
-	cfg, err := config.Load(DefaultConfigPath)
-	if err != nil {
+	files := listTunnelConfigs()
+	if len(files) == 0 {
 		boxTop()
 		boxBand(fmt.Sprintf("  %s▸ CONFIGURATION STATUS%s", cWhite+cBold, cReset))
 		boxSep()
-		boxRow(fmt.Sprintf("  %s[!] No config found at %s%s", cRed, DefaultConfigPath, cReset))
+		boxRow(fmt.Sprintf("  %s[!] No tunnel configs found.%s", cRed, cReset))
 		boxRow(fmt.Sprintf("  %s    Select [1] Iran Server or [2] Kharej Client.%s", cGray, cReset))
 		boxBot()
+		return
+	}
+	boxTop()
+	boxBand(fmt.Sprintf("  %s▸ ALL TUNNELS STATUS%s   %sTOTAL: %d%s", cWhite+cBold, cReset, cSilver, len(files), cReset))
+	boxSep()
+	for i, f := range files {
+		c, err := config.Load(f)
+		if err != nil {
+			continue
+		}
+		live, liveFresh := readTunnelLive(c.Name)
+		state := cRed + "○ OFFLINE" + cReset
+		pingTxt := cGray + "ping: --" + cReset
+		if liveFresh && live.Connected > 0 {
+			state = cGreen + cBold + "● ACTIVE " + cReset
+			if live.RTTMS > 0 {
+				pCol := cGreen + cBold
+				if live.RTTMS >= 180 {
+					pCol = cRed + cBold
+				} else if live.RTTMS >= 90 {
+					pCol = cYellow + cBold
+				}
+				pingTxt = fmt.Sprintf("ping: %s%dms%s", pCol, live.RTTMS, cReset)
+			} else {
+				pingTxt = fmt.Sprintf("ping: %sconnected%s", cGreen, cReset)
+			}
+		} else if liveFresh {
+			state = cYellow + cBold + "◐ WAITING" + cReset
+			pingTxt = cYellow + "waiting peer" + cReset
+		}
+		protoName := "-"
+		addr := "-"
+		for _, ep := range c.Endpoints {
+			if ep.Enabled {
+				protoName = protoDisplayName(ep.Protocol)
+				addr = ep.Address
+				break
+			}
+		}
+		boxRow(fmt.Sprintf("  %s[%d]%s %s  %s%-10s%s  %s", cRed+cBold, i+1, cReset, state, cWhite+cBold, c.Name, cReset, pingTxt))
+		boxRow(fmt.Sprintf("      %s%s%s  %s%s%s  %s(%d fw)%s", cWhite, protoName, cReset, cGray, addr, cReset, cSilver, len(c.Forwards), cReset))
+		if i < len(files)-1 {
+			boxSep()
+		}
+	}
+	boxBot()
+}
+
+func _unusedOldShowStatus() {
+	cfg, err := config.Load(DefaultConfigPath)
+	if err != nil {
 		return
 	}
 	boxTop()
@@ -1017,10 +1102,12 @@ func deleteTunnelConfig(r *bufio.Reader) bool {
 	}
 	if target == DefaultConfigPath {
 		StopAndRemoveService()
+		_ = os.Remove(proxy.LiveStatePath)
 	} else {
-		StopAndRemoveNamedService(strings.TrimSuffix(filepath.Base(target), ".json"))
+		name := strings.TrimSuffix(filepath.Base(target), ".json")
+		StopAndRemoveNamedService(name)
+		_ = os.Remove(proxy.LiveStatePathFor(name))
 	}
-	_ = os.Remove(proxy.LiveStatePath)
 	fmt.Printf("  %s[✓] Tunnel deleted successfully.%s\n", cRed+cBold, cReset)
 	return true
 }
