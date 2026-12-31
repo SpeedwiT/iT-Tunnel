@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -148,26 +150,48 @@ func Load(path string) (*Config, error) {
 	return &c, nil
 }
 
-// ShareLink encodes a Kharej-side client configuration into an `ittunnel://` URI.
+// ShareLink encodes a Kharej-side client configuration into an ultra-compact `ittunnel://` URI.
+// Format v2 (binary, ~70 chars): [0x02][basePort:2][psk:32][hostLen:1][host][mtu:2]
 func (c *Config) ShareLink(publicHost string) (string, error) {
-	clone := *c
-	clone.Role = RoleKharej
-	clone.CertFile = ""
-	clone.KeyFile = ""
-	clone.Endpoints = make([]Endpoint, len(c.Endpoints))
-	for i, ep := range c.Endpoints {
-		ep.Address = replaceHost(ep.Address, publicHost)
-		clone.Endpoints[i] = ep
+	host := strings.TrimSpace(publicHost)
+	if host == "" && len(c.Endpoints) > 0 {
+		addr := c.Endpoints[0].Address
+		if idx := strings.LastIndex(addr, ":"); idx != -1 {
+			host = strings.Trim(addr[:idx], "[]")
+		}
 	}
-	raw, err := json.Marshal(&clone)
-	if err != nil {
-		return "", err
+	basePort := uint16(7000)
+	if len(c.Endpoints) > 0 {
+		addr := c.Endpoints[0].Address
+		if idx := strings.LastIndex(addr, ":"); idx != -1 {
+			if p, err := strconv.Atoi(addr[idx+1:]); err == nil && p > 0 && p < 65536 {
+				basePort = uint16(p)
+			}
+		}
 	}
-	enc := base64.RawURLEncoding.EncodeToString(raw)
-	return "ittunnel://" + enc, nil
+	pskBytes, err := hex.DecodeString(c.PSK)
+	if err != nil || len(pskBytes) < 16 {
+		return "", errors.New("invalid PSK for share link")
+	}
+	if len(pskBytes) > 32 {
+		pskBytes = pskBytes[:32]
+	}
+	if len(host) > 255 {
+		return "", errors.New("host too long for compact share link")
+	}
+	buf := make([]byte, 0, 1+2+1+len(pskBytes)+1+len(host))
+	buf = append(buf, 0x02)
+	var bp [2]byte
+	binary.BigEndian.PutUint16(bp[:], basePort)
+	buf = append(buf, bp[:]...)
+	buf = append(buf, byte(len(pskBytes)))
+	buf = append(buf, pskBytes...)
+	buf = append(buf, byte(len(host)))
+	buf = append(buf, host...)
+	return "ittunnel://" + base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// ParseShareLink decodes an `ittunnel://` URI back into a Kharej Config.
+// ParseShareLink decodes both compact v2 binary and legacy JSON `ittunnel://` URIs.
 func ParseShareLink(link string) (*Config, error) {
 	s := strings.TrimSpace(link)
 	if !strings.HasPrefix(s, "ittunnel://") {
@@ -181,6 +205,36 @@ func ParseShareLink(link string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid link encoding: %w", err)
 	}
+	// Compact v2 binary format
+	if len(raw) >= 5 && raw[0] == 0x02 {
+		basePort := int(binary.BigEndian.Uint16(raw[1:3]))
+		pskLen := int(raw[3])
+		if 4+pskLen+1 > len(raw) || pskLen < 16 {
+			return nil, errors.New("corrupt compact link (psk)")
+		}
+		pskHex := hex.EncodeToString(raw[4 : 4+pskLen])
+		off := 4 + pskLen
+		hostLen := int(raw[off])
+		off++
+		if off+hostLen > len(raw) {
+			return nil, errors.New("corrupt compact link (host)")
+		}
+		host := string(raw[off : off+hostLen])
+		cfg, err := DefaultConfig(RoleKharej, host, basePort)
+		if err != nil {
+			return nil, err
+		}
+		cfg.PSK = pskHex
+		// Keep ghostdns on port 5353 with the same host
+		for i := range cfg.Endpoints {
+			cfg.Endpoints[i].Address = replaceHost(cfg.Endpoints[i].Address, host)
+		}
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
+		return cfg, nil
+	}
+	// Legacy JSON format fallback
 	var c Config
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return nil, fmt.Errorf("invalid link payload: %w", err)

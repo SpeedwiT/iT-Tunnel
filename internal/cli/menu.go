@@ -316,10 +316,11 @@ func setupIran(r *bufio.Reader) error {
 	boxSep()
 	boxRow(fmt.Sprintf("  Config  : %s%s%s", cWhite, DefaultConfigPath, cReset))
 	boxRow(fmt.Sprintf("  Forward : %s%s -> %s%s", cSilver, listenAddr, targetAddr, cReset))
-	boxRow(fmt.Sprintf("  Start   : %ssudo ittunnel server -c %s%s", cRed, DefaultConfigPath, cReset))
+	boxRow(fmt.Sprintf("  Start   : %ssudo ittunnel server%s", cRed+cBold, cReset))
 	boxBot()
 
-	fmt.Printf("\n  %s▸ Share link for Kharej server:%s\n\n  %s%s%s\n", cRed+cBold, cReset, cWhite+cBold, link, cReset)
+	fmt.Printf("\n  %s▸ Share Link (copy & paste on Kharej server):%s\n\n", cRed+cBold, cReset)
+	fmt.Printf("  %s%s%s\n", cWhite+cBold, link, cReset)
 	return nil
 }
 
@@ -344,7 +345,7 @@ func setupKharej(r *bufio.Reader) error {
 	boxSep()
 	boxRow(fmt.Sprintf("  Config    : %s%s%s", cWhite, DefaultConfigPath, cReset))
 	boxRow(fmt.Sprintf("  Endpoints : %s%d Auto-Mesh transports loaded%s", cSilver, len(cfg.Endpoints), cReset))
-	boxRow(fmt.Sprintf("  Start     : %ssudo ittunnel client -c %s%s", cRed, DefaultConfigPath, cReset))
+	boxRow(fmt.Sprintf("  Start     : %ssudo ittunnel client%s", cRed+cBold, cReset))
 	boxBot()
 	return nil
 }

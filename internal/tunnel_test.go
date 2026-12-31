@@ -108,6 +108,9 @@ func TestConfigShareLinkRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ShareLink: %v", err)
 	}
+	if len(link) > 100 {
+		t.Fatalf("compact share link too long (%d chars): %s", len(link), link)
+	}
 	parsed, err := config.ParseShareLink(link)
 	if err != nil {
 		t.Fatalf("ParseShareLink: %v", err)
