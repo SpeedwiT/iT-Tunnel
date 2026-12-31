@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SpeedwiT/iT-Tunnel/internal/config"
@@ -167,6 +169,7 @@ type packetConn struct {
 	remote   net.Addr
 	box      *crypto.Box
 	replay   crypto.ReplayGuard
+	readDL   atomic.Int64 // unix nanos; 0 = no deadline
 	inCh     chan []byte
 	pending  []byte
 	seqMu    sync.Mutex
@@ -212,6 +215,9 @@ func (c *packetConn) clientReadLoop() {
 	for {
 		n, err := c.pc.(*net.UDPConn).Read(buf)
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
 			_ = c.Close()
 			return
 		}
@@ -265,6 +271,17 @@ func (c *packetConn) Read(p []byte) (int, error) {
 		c.pending = c.pending[n:]
 		return n, nil
 	}
+	var timerCh <-chan time.Time
+	var timer *time.Timer
+	if dl := c.readDL.Load(); dl > 0 {
+		d := time.Until(time.Unix(0, dl))
+		if d <= 0 {
+			return 0, os.ErrDeadlineExceeded
+		}
+		timer = time.NewTimer(d)
+		defer timer.Stop()
+		timerCh = timer.C
+	}
 	select {
 	case data := <-c.inCh:
 		n := copy(p, data)
@@ -272,6 +289,8 @@ func (c *packetConn) Read(p []byte) (int, error) {
 			c.pending = data[n:]
 		}
 		return n, nil
+	case <-timerCh:
+		return 0, os.ErrDeadlineExceeded
 	case <-c.closed:
 		return 0, io.EOF
 	}
@@ -328,8 +347,18 @@ func (c *packetConn) Close() error {
 
 func (c *packetConn) LocalAddr() net.Addr                { return c.pc.LocalAddr() }
 func (c *packetConn) RemoteAddr() net.Addr               { return c.getRemote() }
-func (c *packetConn) SetDeadline(t time.Time) error      { return c.pc.SetDeadline(t) }
-func (c *packetConn) SetReadDeadline(t time.Time) error  { return c.pc.SetReadDeadline(t) }
+func (c *packetConn) SetDeadline(t time.Time) error {
+	_ = c.SetReadDeadline(t)
+	return c.SetWriteDeadline(t)
+}
+func (c *packetConn) SetReadDeadline(t time.Time) error {
+	if t.IsZero() {
+		c.readDL.Store(0)
+	} else {
+		c.readDL.Store(t.UnixNano())
+	}
+	return nil
+}
 func (c *packetConn) SetWriteDeadline(t time.Time) error { return c.pc.SetWriteDeadline(t) }
 
 var _ = errors.New
