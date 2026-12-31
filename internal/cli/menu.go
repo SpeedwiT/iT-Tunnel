@@ -111,8 +111,8 @@ func printBanner(version string) {
 		boxRow(center(col+cBold+ln+cReset, boxInner))
 	}
 	boxEmpty()
-	sub := fmt.Sprintf("%s%sSMART LOW-PING AUTO-MESH TUNNEL%s  %s│%s  %s%s%s  %s│%s  %sGO 1.22%s",
-		cWhite, cBold, cReset, cRedDim, cReset, cRed, version, cReset, cRedDim, cReset, cGray, cReset)
+	sub := fmt.Sprintf("%s%sSMART LOW-PING AUTO-MESH TUNNEL%s  %s│%s  %s%s%s  %s│%s  %sBY SpeedwiT%s",
+		cWhite, cBold, cReset, cRedDim, cReset, cRed, version, cReset, cRedDim, cReset, cSilver, cReset)
 	boxRow(center(sub, boxInner))
 	boxMid()
 }
@@ -159,18 +159,20 @@ func RunMenu(version string) error {
 		menuItem("2", "Kharej Client Setup", "Connect via ittunnel://")
 		menuItem("3", "List Protocols", "6 smart transport layers")
 		menuItem("4", "Config Status", "Endpoints & port forwards")
-		menuItem("5", "Edit / Delete Tunnel", "Ports, transports & reset")
-		menuItem("6", "Test Server & Link", "Ping, jitter, loss & DL")
-		menuItem("7", "Update from GitHub", "SHA-256 verified update")
-		menuItem("8", "Self-Benchmark", "Adaptive FEC & Safe-MSS")
+		menuItem("5", "Edit Tunnel & Ports", "Transports, ports & MTU")
+		menuItem("6", "Delete Tunnel", "Remove config & reset")
+		menuItem("7", "Test Server & Link", "Ping, jitter, loss & DL")
+		menuItem("8", "Update from GitHub", "SHA-256 verified update")
+		menuItem("9", "Self-Benchmark", "Adaptive FEC & Safe-MSS")
+		menuItem("A", "About / Developer", "SpeedwiT & project info")
 		boxSep()
 		menuItemExit("0", "Exit", "Close iT Tunnel menu")
 		boxBot()
 
-		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-8]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
+		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-9 / A]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
 
 		choice, _ := r.ReadString('\n')
-		choice = strings.TrimSpace(choice)
+		choice = strings.ToUpper(strings.TrimSpace(choice))
 		fmt.Println()
 
 		switch choice {
@@ -193,23 +195,29 @@ func RunMenu(version string) error {
 		case "5":
 			manageTunnel(r)
 		case "6":
+			deleteTunnelConfig(r)
+			pause(r)
+		case "7":
 			if err := RunDiagnostics(DefaultConfigPath); err != nil {
 				printErrorBox(err.Error())
 			}
 			pause(r)
-		case "7":
+		case "8":
 			if err := RunUpdater(r, version, false); err != nil {
 				printErrorBox(err.Error())
 			}
 			pause(r)
-		case "8":
+		case "9":
 			runBenchMenu()
+			pause(r)
+		case "A":
+			showAbout(version)
 			pause(r)
 		case "0":
 			fmt.Printf("  %s[%s■%s] %sSession closed.%s\n\n", cGray, cRed, cGray, cSilver, cReset)
 			return nil
 		default:
-			fmt.Printf("  %s[!] Invalid selection — enter a digit between 0 and 8.%s\n", cRed, cReset)
+			fmt.Printf("  %s[!] Invalid selection — enter 0-9 or A.%s\n", cRed, cReset)
 			time.Sleep(850 * time.Millisecond)
 		}
 	}
@@ -673,6 +681,24 @@ func deleteTunnelConfig(r *bufio.Reader) bool {
 func readLine(r *bufio.Reader) string {
 	s, _ := r.ReadString('\n')
 	return s
+}
+
+func showAbout(version string) {
+	boxTop()
+	boxBand(fmt.Sprintf("  %s▸ ABOUT iT TUNNEL%s   %sDEVELOPER & PROJECT INFO%s", cWhite+cBold, cReset, cSilver, cReset))
+	boxSep()
+	boxRow(fmt.Sprintf("  Project    : %s%siT Tunnel%s (%s%s%s)", cWhite, cBold, cReset, cRed, version, cReset))
+	boxRow(fmt.Sprintf("  Developer  : %sSpeedwiT%s", cRed+cBold, cReset))
+	boxRow(fmt.Sprintf("  GitHub     : %shttps://github.com/SpeedwiT/iT-Tunnel%s", cSilver, cReset))
+	boxRow(fmt.Sprintf("  Profile    : %shttps://github.com/SpeedwiT%s", cSilver, cReset))
+	boxSep()
+	boxRow(fmt.Sprintf("  Engine     : %sAuto-Mesh RTT / Jitter / Loss Failover%s", cWhite, cReset))
+	boxRow(fmt.Sprintf("  Protocols  : %s6 Smart Transports (Pure Go 1.22)%s", cWhite, cReset))
+	boxRow(fmt.Sprintf("  Security   : %sAES-256-GCM • Anti-Replay • 0-RTT Roam%s", cWhite, cReset))
+	boxRow(fmt.Sprintf("  License    : %sMIT Open Source%s", cGray, cReset))
+	boxSep()
+	boxRow(center(fmt.Sprintf("%sEngineered with precision by %sSpeedwiT%s", cGray, cRed+cBold, cReset), boxInner))
+	boxBot()
 }
 
 func runBenchMenu() {
