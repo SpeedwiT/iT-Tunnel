@@ -188,16 +188,22 @@ func (c *Config) ShareLink(publicHost string) (string, error) {
 	buf = append(buf, pskBytes...)
 	buf = append(buf, byte(len(host)))
 	buf = append(buf, host...)
-	return "ittunnel://" + base64.RawURLEncoding.EncodeToString(buf), nil
+	return "iT-Tunnel://" + base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// ParseShareLink decodes both compact v2 binary and legacy JSON `ittunnel://` URIs.
+// ParseShareLink decodes both compact v2 binary and legacy JSON `iT-Tunnel://` / `ittunnel://` URIs.
 func ParseShareLink(link string) (*Config, error) {
 	s := strings.TrimSpace(link)
-	if !strings.HasPrefix(s, "ittunnel://") {
-		return nil, errors.New("link must start with ittunnel://")
+	lower := strings.ToLower(s)
+	var body string
+	switch {
+	case strings.HasPrefix(lower, "it-tunnel://"):
+		body = s[len("it-tunnel://"):]
+	case strings.HasPrefix(lower, "ittunnel://"):
+		body = s[len("ittunnel://"):]
+	default:
+		return nil, errors.New("link must start with iT-Tunnel://")
 	}
-	body := strings.TrimPrefix(s, "ittunnel://")
 	if u, err := url.Parse(s); err == nil && u.Host != "" && strings.Contains(body, "?") {
 		body = u.Host
 	}

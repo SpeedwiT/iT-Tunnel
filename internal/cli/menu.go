@@ -156,7 +156,7 @@ func RunMenu(version string) error {
 		boxSep()
 
 		menuItem("1", "Iran Server Setup", "Entry node + share link")
-		menuItem("2", "Kharej Client Setup", "Connect via ittunnel://")
+		menuItem("2", "Kharej Client Setup", "Connect via iT-Tunnel://")
 		menuItem("3", "List Protocols", "6 smart transport layers")
 		menuItem("4", "Config Status", "Endpoints & port forwards")
 		menuItem("5", "Edit Tunnel & Ports", "Transports, ports & MTU")
@@ -409,14 +409,14 @@ func setupKharej(r *bufio.Reader) error {
 
 	var cfg *config.Config
 	for {
-		fmt.Printf("  %s•%s Paste %sittunnel://%s share link %s(0 = cancel)%s:\n  %s›%s ", cRed, cReset, cWhite+cBold, cReset, cGray, cReset, cRed, cReset)
+		fmt.Printf("  %s•%s Paste %siT-Tunnel://%s share link %s(0 = cancel)%s:\n  %s›%s ", cRed, cReset, cWhite+cBold, cReset, cGray, cReset, cRed, cReset)
 		link := strings.TrimSpace(readLine(r))
 		if link == "0" {
 			fmt.Printf("  %sCanceled.%s\n", cGray, cReset)
 			return nil
 		}
 		if link == "" {
-			fmt.Printf("  %s[!] Share link is required — paste an ittunnel:// link or enter 0 to cancel.%s\n", cRed, cReset)
+			fmt.Printf("  %s[!] Share link is required — paste an iT-Tunnel:// link or enter 0 to cancel.%s\n", cRed, cReset)
 			continue
 		}
 		parsed, err := config.ParseShareLink(link)
