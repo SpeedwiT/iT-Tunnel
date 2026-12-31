@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -43,6 +44,10 @@ func main() {
 		runLink(os.Args[2:])
 	case "bench":
 		runBench()
+	case "test":
+		runTest(os.Args[2:])
+	case "update":
+		runUpdate(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println("iT Tunnel", Version)
 	case "help", "-h", "--help":
@@ -147,14 +152,34 @@ func runBench() {
 	fmt.Printf("Registered protocols: %d\n", len(protocol.All()))
 }
 
+func runTest(args []string) {
+	fs := flag.NewFlagSet("test", flag.ExitOnError)
+	cfgPath := fs.String("c", cli.DefaultConfigPath, "path to config.json")
+	_ = fs.Parse(args)
+	if err := cli.RunDiagnostics(*cfgPath); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func runUpdate(args []string) {
+	fs := flag.NewFlagSet("update", flag.ExitOnError)
+	yes := fs.Bool("y", false, "skip confirmation prompt")
+	_ = fs.Parse(args)
+	if err := cli.RunUpdater(bufio.NewReader(os.Stdin), Version, *yes); err != nil {
+		log.Fatal(err)
+	}
+}
+
 func printUsage() {
 	fmt.Println(`iT Tunnel — Smart Low-Ping Tunnel for Unstable / IXP Networks
 
 Usage:
-  ittunnel menu                         Interactive Persian/English wizard
+  ittunnel menu                         Interactive Red & Black wizard
   ittunnel server -c config.json        Run Iran entry server
   ittunnel client -c config.json        Run Kharej Auto-Mesh client
   ittunnel protocols                    List all 6 engineered protocols
+  ittunnel test [-c config.json]        Test ping, jitter, loss & download
+  ittunnel update [-y]                  Update binary directly from GitHub
   ittunnel link generate -host IP [-c]  Print ittunnel:// share link
   ittunnel link parse <ittunnel://...>  Inspect a share link
   ittunnel bench                        Run FEC & Auto-Mesh self-benchmark

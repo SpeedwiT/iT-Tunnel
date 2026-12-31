@@ -160,12 +160,14 @@ func RunMenu(version string) error {
 		menuItem("3", "List Protocols", "6 smart transport layers")
 		menuItem("4", "Config Status", "Endpoints & port forwards")
 		menuItem("5", "Edit / Delete Tunnel", "Ports, transports & reset")
-		menuItem("6", "Self-Benchmark", "Adaptive FEC & Safe-MSS")
+		menuItem("6", "Test Server & Link", "Ping, jitter, loss & DL")
+		menuItem("7", "Update from GitHub", "SHA-256 verified update")
+		menuItem("8", "Self-Benchmark", "Adaptive FEC & Safe-MSS")
 		boxSep()
 		menuItemExit("0", "Exit", "Close iT Tunnel menu")
 		boxBot()
 
-		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-6]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
+		fmt.Printf("\n  %s▸%s %sSelect option%s %s[0-8]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
 
 		choice, _ := r.ReadString('\n')
 		choice = strings.TrimSpace(choice)
@@ -191,13 +193,23 @@ func RunMenu(version string) error {
 		case "5":
 			manageTunnel(r)
 		case "6":
+			if err := RunDiagnostics(DefaultConfigPath); err != nil {
+				printErrorBox(err.Error())
+			}
+			pause(r)
+		case "7":
+			if err := RunUpdater(r, version, false); err != nil {
+				printErrorBox(err.Error())
+			}
+			pause(r)
+		case "8":
 			runBenchMenu()
 			pause(r)
 		case "0":
 			fmt.Printf("  %s[%s■%s] %sSession closed.%s\n\n", cGray, cRed, cGray, cSilver, cReset)
 			return nil
 		default:
-			fmt.Printf("  %s[!] Invalid selection — enter a digit between 0 and 6.%s\n", cRed, cReset)
+			fmt.Printf("  %s[!] Invalid selection — enter a digit between 0 and 8.%s\n", cRed, cReset)
 			time.Sleep(850 * time.Millisecond)
 		}
 	}
