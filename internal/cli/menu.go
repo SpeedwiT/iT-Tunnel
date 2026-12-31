@@ -288,6 +288,35 @@ func promptRequired(r *bufio.Reader, label string, validate func(string) error) 
 	}
 }
 
+func parseForwardPorts(raw string) ([]config.Forward, error) {
+	seen := make(map[int]bool)
+	var out []config.Forward
+	parts := strings.Split(raw, ",")
+	for _, part := range parts {
+		s := strings.TrimSpace(part)
+		if s == "" {
+			continue
+		}
+		p, err := strconv.Atoi(s)
+		if err != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("invalid port %q — enter port numbers only (1-65535), e.g. 8443 or 443,8443,2083", s)
+		}
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, config.Forward{
+			Listen: fmt.Sprintf("0.0.0.0:%d", p),
+			Target: fmt.Sprintf("127.0.0.1:%d", p),
+			Proto:  "tcp",
+		})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("enter at least one port number (e.g. 8443 or 443,8443,2083)")
+	}
+	return out, nil
+}
+
 func setupIran(r *bufio.Reader) error {
 	boxTop()
 	boxBand(fmt.Sprintf("  %s▸ IRAN SERVER SETUP%s   %sEntry Node Configuration%s", cWhite+cBold, cReset, cSilver, cReset))
@@ -320,26 +349,20 @@ func setupIran(r *bufio.Reader) error {
 		break
 	}
 
-	listenAddr := "0.0.0.0:8443"
-	targetAddr := "127.0.0.1:8443"
+	var forwards []config.Forward
 	for {
-		fmt.Printf("  %s•%s Port forward %s(listen:target_ip:target_port) [8443:127.0.0.1:8443]%s: ", cRed, cReset, cGray, cReset)
+		fmt.Printf("  %s•%s Forward port(s) %s(comma-separated, e.g. 8443 or 443,8443,2083)%s: ", cRed, cReset, cGray, cReset)
 		fwStr := strings.TrimSpace(readLine(r))
 		if fwStr == "" {
-			break
-		}
-		parts := strings.SplitN(fwStr, ":", 2)
-		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || !strings.Contains(parts[1], ":") {
-			fmt.Printf("  %s[!] Invalid format. Example: 8443:127.0.0.1:8443%s\n", cRed, cReset)
+			fmt.Printf("  %s[!] Enter at least one port number (e.g. 8443).%s\n", cRed, cReset)
 			continue
 		}
-		lp, err := strconv.Atoi(strings.TrimSpace(parts[0]))
-		if err != nil || lp < 1 || lp > 65535 {
-			fmt.Printf("  %s[!] Invalid listen port.%s\n", cRed, cReset)
+		parsed, err := parseForwardPorts(fwStr)
+		if err != nil {
+			fmt.Printf("  %s[!] %s%s\n", cRed, err.Error(), cReset)
 			continue
 		}
-		listenAddr = fmt.Sprintf("0.0.0.0:%d", lp)
-		targetAddr = strings.TrimSpace(parts[1])
+		forwards = parsed
 		break
 	}
 
@@ -347,7 +370,7 @@ func setupIran(r *bufio.Reader) error {
 	if err != nil {
 		return err
 	}
-	cfg.Forwards = []config.Forward{{Listen: listenAddr, Target: targetAddr, Proto: "tcp"}}
+	cfg.Forwards = forwards
 
 	if err := cfg.Save(DefaultConfigPath); err != nil {
 		return err
@@ -357,13 +380,20 @@ func setupIran(r *bufio.Reader) error {
 		return err
 	}
 
+	portSummary := make([]string, 0, len(forwards))
+	for _, fw := range forwards {
+		if idx := strings.LastIndex(fw.Listen, ":"); idx != -1 {
+			portSummary = append(portSummary, fw.Listen[idx+1:])
+		}
+	}
+
 	fmt.Println()
 	boxTop()
 	boxBand(fmt.Sprintf("  %s[✓] IRAN NODE CONFIGURED%s", cWhite+cBold, cReset))
 	boxSep()
-	boxRow(fmt.Sprintf("  Config  : %s%s%s", cWhite, DefaultConfigPath, cReset))
-	boxRow(fmt.Sprintf("  Forward : %s%s -> %s%s", cSilver, listenAddr, targetAddr, cReset))
-	boxRow(fmt.Sprintf("  Start   : %ssudo ittunnel server%s", cRed+cBold, cReset))
+	boxRow(fmt.Sprintf("  Config   : %s%s%s", cWhite, DefaultConfigPath, cReset))
+	boxRow(fmt.Sprintf("  Forwards : %s%s%s %s(auto 0.0.0.0 -> 127.0.0.1)%s", cSilver, strings.Join(portSummary, ", "), cReset, cGray, cReset))
+	boxRow(fmt.Sprintf("  Start    : %ssudo ittunnel server%s", cRed+cBold, cReset))
 	boxBot()
 
 	fmt.Printf("\n  %s▸ Share Link (copy & paste on Kharej server):%s\n\n", cRed+cBold, cReset)
@@ -615,20 +645,20 @@ func manageForwards(r *bufio.Reader, cfg *config.Config) {
 		act := strings.ToUpper(strings.TrimSpace(readLine(r)))
 		switch act {
 		case "A":
-			fmt.Printf("  Listen address (e.g. 0.0.0.0:2083): ")
-			l := strings.TrimSpace(readLine(r))
-			fmt.Printf("  Target address (e.g. 127.0.0.1:2083): ")
-			t := strings.TrimSpace(readLine(r))
-			if l != "" && t != "" {
-				if !strings.Contains(l, ":") {
-					l = "0.0.0.0:" + l
-				}
-				cfg.Forwards = append(cfg.Forwards, config.Forward{Listen: l, Target: t, Proto: "tcp"})
-				if err := cfg.Save(DefaultConfigPath); err != nil {
-					printErrorBox(err.Error())
-				} else {
-					fmt.Printf("  %s[✓] Port forward added & saved.%s\n", cRed+cBold, cReset)
-				}
+			raw, ok := promptRequired(r, "Port(s) to forward (e.g. 8443 or 443,8443,2083)", func(v string) error {
+				_, err := parseForwardPorts(v)
+				return err
+			})
+			if !ok {
+				pause(r)
+				continue
+			}
+			added, _ := parseForwardPorts(raw)
+			cfg.Forwards = append(cfg.Forwards, added...)
+			if err := cfg.Save(DefaultConfigPath); err != nil {
+				printErrorBox(err.Error())
+			} else {
+				fmt.Printf("  %s[✓] Added %d port forward(s) automatically (0.0.0.0 -> 127.0.0.1).%s\n", cRed+cBold, len(added), cReset)
 			}
 			pause(r)
 		case "E":
@@ -641,21 +671,23 @@ func manageForwards(r *bufio.Reader, cfg *config.Config) {
 				continue
 			}
 			fw := &cfg.Forwards[idx-1]
-			fmt.Printf("  Listen [%s]: ", fw.Listen)
-			if v := strings.TrimSpace(readLine(r)); v != "" {
-				if !strings.Contains(v, ":") {
-					v = "0.0.0.0:" + v
+			newPort, ok := promptRequired(r, "New port number (1-65535)", func(v string) error {
+				p, e := strconv.Atoi(v)
+				if e != nil || p < 1 || p > 65535 {
+					return fmt.Errorf("enter a valid port number (1-65535)")
 				}
-				fw.Listen = v
+				return nil
+			})
+			if !ok {
+				pause(r)
+				continue
 			}
-			fmt.Printf("  Target [%s]: ", fw.Target)
-			if v := strings.TrimSpace(readLine(r)); v != "" {
-				fw.Target = v
-			}
+			fw.Listen = "0.0.0.0:" + newPort
+			fw.Target = "127.0.0.1:" + newPort
 			if err := cfg.Save(DefaultConfigPath); err != nil {
 				printErrorBox(err.Error())
 			} else {
-				fmt.Printf("  %s[✓] Port forward updated & saved.%s\n", cRed+cBold, cReset)
+				fmt.Printf("  %s[✓] Port forward updated to %s -> %s.%s\n", cRed+cBold, fw.Listen, fw.Target, cReset)
 			}
 			pause(r)
 		case "D":
