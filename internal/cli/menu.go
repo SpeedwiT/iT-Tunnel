@@ -336,11 +336,67 @@ func protoDisplayName(name string) string {
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
+func nextTunnelName() string {
+	existing := listTunnelConfigs()
+	if len(existing) == 0 {
+		return "main"
+	}
+	used := make(map[string]bool)
+	for _, f := range existing {
+		base := strings.TrimSuffix(filepath.Base(f), ".json")
+		used[base] = true
+		if c, err := config.Load(f); err == nil && c.Name != "" {
+			used[c.Name] = true
+		}
+	}
+	for i := 2; i < 1000; i++ {
+		cand := fmt.Sprintf("tunnel-%d", i)
+		if !used[cand] {
+			return cand
+		}
+	}
+	return fmt.Sprintf("tunnel-%d", time.Now().Unix())
+}
+
+func isPortInUseByOtherTunnel(port int) (string, bool) {
+	pStr := fmt.Sprintf(":%d", port)
+	for _, f := range listTunnelConfigs() {
+		c, err := config.Load(f)
+		if err != nil {
+			continue
+		}
+		for _, ep := range c.Endpoints {
+			if ep.Enabled && strings.HasSuffix(ep.Address, pStr) {
+				return c.Name, true
+			}
+		}
+		for _, fw := range c.Forwards {
+			if strings.HasSuffix(fw.Listen, pStr) {
+				return c.Name, true
+			}
+		}
+	}
+	return "", false
+}
+
 func setupIran(r *bufio.Reader) error {
 	boxTop()
 	boxBand(fmt.Sprintf("  %s▸ IRAN SERVER SETUP%s   %sEntry Node Configuration%s", cWhite+cBold, cReset, cSilver, cReset))
 	boxBot()
 	fmt.Println()
+
+	defaultName := nextTunnelName()
+	fmt.Printf("  %s•%s Tunnel name %s[default: %s]%s: ", cRed, cReset, cGray, defaultName, cReset)
+	tName := strings.TrimSpace(readLine(r))
+	if tName == "" {
+		tName = defaultName
+	}
+	tName = strings.Map(func(ch rune) rune {
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' {
+			return ch
+		}
+		return '-'
+	}, tName)
 
 	pubHost, ok := promptRequired(r, "Public IP or Domain of Iran server", func(v string) error {
 		if strings.ContainsAny(v, " \t/") || len(v) < 3 {
@@ -354,8 +410,12 @@ func setupIran(r *bufio.Reader) error {
 
 	basePort := 7000
 	for {
-		fmt.Printf("  %s•%s Base tunnel port %s[default: 7000]%s: ", cRed, cReset, cGray, cReset)
+		fmt.Printf("  %s•%s Base tunnel port %s[default: 7000, 0 = cancel]%s: ", cRed, cReset, cGray, cReset)
 		portStr := strings.TrimSpace(readLine(r))
+		if portStr == "0" {
+			fmt.Printf("  %sCanceled.%s\n", cGray, cReset)
+			return nil
+		}
 		if portStr == "" {
 			break
 		}
@@ -370,8 +430,12 @@ func setupIran(r *bufio.Reader) error {
 
 	var forwards []config.Forward
 	for {
-		fmt.Printf("  %s•%s Forward port(s) %s(comma-separated, e.g. 8443 or 443,8443,2083)%s: ", cRed, cReset, cGray, cReset)
+		fmt.Printf("  %s•%s Forward port(s) %s(e.g. 8443 or 443,8443, 0 = cancel)%s: ", cRed, cReset, cGray, cReset)
 		fwStr := strings.TrimSpace(readLine(r))
+		if fwStr == "0" {
+			fmt.Printf("  %sCanceled.%s\n", cGray, cReset)
+			return nil
+		}
 		if fwStr == "" {
 			fmt.Printf("  %s[!] Enter at least one port number (e.g. 8443).%s\n", cRed, cReset)
 			continue
@@ -379,6 +443,21 @@ func setupIran(r *bufio.Reader) error {
 		parsed, err := parseForwardPorts(fwStr)
 		if err != nil {
 			fmt.Printf("  %s[!] %s%s\n", cRed, err.Error(), cReset)
+			continue
+		}
+		conflict := ""
+		for _, fw := range parsed {
+			if idx := strings.LastIndex(fw.Listen, ":"); idx != -1 {
+				if p, e := strconv.Atoi(fw.Listen[idx+1:]); e == nil {
+					if owner, busy := isPortInUseByOtherTunnel(p); busy {
+						conflict = fmt.Sprintf("port %d is already used by tunnel %q", p, owner)
+						break
+					}
+				}
+			}
+		}
+		if conflict != "" {
+			fmt.Printf("  %s[!] %s%s\n", cRed, conflict, cReset)
 			continue
 		}
 		forwards = parsed
@@ -389,6 +468,7 @@ func setupIran(r *bufio.Reader) error {
 	if err != nil {
 		return err
 	}
+	cfg.Name = tName
 	cfg.Forwards = forwards
 
 	// Single-protocol selector (strictly 1 protocol per tunnel)
@@ -411,22 +491,41 @@ func setupIran(r *bufio.Reader) error {
 
 	chosenName := ""
 	for {
-		fmt.Printf("\n  %s▸%s Select protocol %s[1-%d]%s: ", cRed+cBold, cReset, cGray, len(cfg.Endpoints), cReset)
+		fmt.Printf("\n  %s▸%s Select protocol %s[1-%d, 0 = cancel]%s: ", cRed+cBold, cReset, cGray, len(cfg.Endpoints), cReset)
 		psel := strings.TrimSpace(readLine(r))
+		if psel == "0" {
+			fmt.Printf("  %sCanceled.%s\n", cGray, cReset)
+			return nil
+		}
 		n, e := strconv.Atoi(psel)
 		if e != nil || n < 1 || n > len(cfg.Endpoints) {
 			fmt.Printf("  %s[!] Enter exactly one number between 1 and %d.%s\n", cRed, len(cfg.Endpoints), cReset)
 			continue
 		}
+		// Reject if that protocol's port is already occupied by another tunnel
+		chosenEp := cfg.Endpoints[n-1]
+		if idx := strings.LastIndex(chosenEp.Address, ":"); idx != -1 {
+			if p, pe := strconv.Atoi(chosenEp.Address[idx+1:]); pe == nil {
+				if owner, busy := isPortInUseByOtherTunnel(p); busy {
+					fmt.Printf("  %s[!] Port %d (%s) is already used by tunnel %q. Choose another protocol or base port.%s\n",
+						cRed, p, protoDisplayName(chosenEp.Protocol), owner, cReset)
+					continue
+				}
+			}
+		}
 		for i := range cfg.Endpoints {
 			cfg.Endpoints[i].Enabled = (i == n-1)
 		}
-		chosenName = cfg.Endpoints[n-1].Protocol
+		chosenName = protoDisplayName(chosenEp.Protocol)
 		cfg.AutoMesh = false
 		break
 	}
 
-	if err := cfg.Save(DefaultConfigPath); err != nil {
+	savePath := DefaultConfigPath
+	if tName != "main" {
+		savePath = filepath.Join(filepath.Dir(DefaultConfigPath), tName+".json")
+	}
+	if err := cfg.Save(savePath); err != nil {
 		return err
 	}
 	link, err := cfg.ShareLink(pubHost)
@@ -442,16 +541,22 @@ func setupIran(r *bufio.Reader) error {
 	}
 
 	svcStatus := cRed + cBold + "RUNNING (systemd)" + cReset
-	if svcErr := InstallAndStartService("server"); svcErr != nil {
+	var svcErr error
+	if savePath == DefaultConfigPath {
+		svcErr = InstallAndStartService("server")
+	} else {
+		svcErr = InstallAndStartNamedService(tName, "server", savePath)
+	}
+	if svcErr != nil {
 		svcStatus = cGray + "manual (sudo ittunnel server)" + cReset
 	}
 
 	fmt.Println()
 	boxTop()
-	boxBand(fmt.Sprintf("  %s[✓] IRAN NODE CONFIGURED%s", cWhite+cBold, cReset))
+	boxBand(fmt.Sprintf("  %s[✓] IRAN NODE CONFIGURED%s   %s(%s)%s", cWhite+cBold, cReset, cSilver, tName, cReset))
 	boxSep()
-	boxRow(fmt.Sprintf("  Config   : %s%s%s", cWhite, DefaultConfigPath, cReset))
-	boxRow(fmt.Sprintf("  Protocol : %s%s%s", cRed+cBold, chosenName, cReset))
+	boxRow(fmt.Sprintf("  Config   : %s%s%s", cWhite, savePath, cReset))
+	boxRow(fmt.Sprintf("  Protocol : %s%s%s", cWhite+cBold, chosenName, cReset))
 	boxRow(fmt.Sprintf("  Forwards : %s%s%s %s(auto 0.0.0.0 -> 127.0.0.1)%s", cSilver, strings.Join(portSummary, ", "), cReset, cGray, cReset))
 	boxRow(fmt.Sprintf("  Service  : %s", svcStatus))
 	boxBot()
@@ -912,6 +1017,8 @@ func deleteTunnelConfig(r *bufio.Reader) bool {
 	}
 	if target == DefaultConfigPath {
 		StopAndRemoveService()
+	} else {
+		StopAndRemoveNamedService(strings.TrimSuffix(filepath.Base(target), ".json"))
 	}
 	_ = os.Remove(proxy.LiveStatePath)
 	fmt.Printf("  %s[✓] Tunnel deleted successfully.%s\n", cRed+cBold, cReset)

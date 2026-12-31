@@ -607,15 +607,12 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 	res.lossPct = float64(lost) / float64(rounds) * 100.0
 	res.ok = true
 
-	// Full-duplex pipelined speed test.
-	// Try 1000-byte MTU-safe chunks first; if the link drops large UDP datagrams,
-	// automatically probe 480-byte chunks (common Iran IXP UDP threshold).
 	chunkSize := 1000
 	totalTarget := 10 * 1024 * 1024 // 10 MB target
 	maxTestDur := 8 * time.Second
 	waveSize := 64
 	if tr.Spec().Survival {
-		chunkSize = 256
+		chunkSize = 180
 		totalTarget = 32 * 1024
 		maxTestDur = 5 * time.Second
 		waveSize = 8
