@@ -254,12 +254,19 @@ func ParseShareLink(link string) (*Config, error) {
 			mask := raw[off]
 			if mask != 0 {
 				order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse"}
+				enabledCount := 0
 				for i := range cfg.Endpoints {
 					for bit, name := range order {
 						if cfg.Endpoints[i].Protocol == name {
 							cfg.Endpoints[i].Enabled = (mask & (1 << uint(bit))) != 0
+							if cfg.Endpoints[i].Enabled {
+								enabledCount++
+							}
 						}
 					}
+				}
+				if enabledCount <= 1 {
+					cfg.AutoMesh = false
 				}
 			}
 		}
