@@ -132,7 +132,7 @@ make linux
 
 Binaries are written to `dist/ittunnel-linux-amd64` and `dist/ittunnel-linux-arm64` along with `SHA256SUMS.txt`.
 
-A ready-to-use GitHub Actions workflow template is included at [`docs/ci.yml.example`](docs/ci.yml.example) — copy it to `.github/workflows/ci.yml` in the GitHub web UI to enable automated CI & release builds.
+GitHub Actions automatically runs `go vet`, `go test -v -race ./...`, builds `linux-amd64` & `linux-arm64` static binaries, and publishes a release on `v*` tags via [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ---
 

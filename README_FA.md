@@ -148,7 +148,7 @@ make linux
 
 <div dir="rtl">
 
-قالب آماده GitHub Actions در مسیر [`docs/ci.yml.example`](docs/ci.yml.example) قرار دارد؛ برای فعال‌سازی بیلد و تست خودکار، آن را در محیط وب گیتهاب به مسیر `.github/workflows/ci.yml` منتقل کنید.
+ورک‌فلو [`.github/workflows/ci.yml`](.github/workflows/ci.yml) به‌صورت خودکار `go vet`، تست‌های `go test -v -race ./...` و بیلد `linux-amd64` و `linux-arm64` را اجرا کرده و روی تگ‌های `v*` ریلیز گیتهاب می‌سازد.
 
 ## مجوز
 
