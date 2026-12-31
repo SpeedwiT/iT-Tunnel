@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -143,13 +144,23 @@ func RunUpdater(r *bufio.Reader, currentVersion string, autoConfirm bool) error 
 	}
 	_ = os.Remove(backup)
 
+	// Automatically restart background systemd service if active.
+	svcNote := "Restart running server/client service to apply."
+	if _, lerr := exec.LookPath("systemctl"); lerr == nil {
+		if exec.Command("systemctl", "is-active", "--quiet", "ittunnel.service").Run() == nil {
+			if exec.Command("systemctl", "restart", "ittunnel.service").Run() == nil {
+				svcNote = "Background service restarted automatically."
+			}
+		}
+	}
+
 	fmt.Println()
 	boxTop()
 	boxBand(fmt.Sprintf("  %s[✓] UPDATE COMPLETE%s", cWhite+cBold, cReset))
 	boxSep()
 	boxRow(fmt.Sprintf("  Binary  : %s%s%s", cWhite, exePath, cReset))
 	boxRow(fmt.Sprintf("  Version : %s%s%s  │  SHA256: %s%s...%s", cRed+cBold, rel.TagName, cReset, cGray, actualSum[:16], cReset))
-	boxRow(fmt.Sprintf("  %sRestart running server/client service to apply.%s", cGray, cReset))
+	boxRow(fmt.Sprintf("  %s%s%s", cGray, svcNote, cReset))
 	boxBot()
 	return nil
 }

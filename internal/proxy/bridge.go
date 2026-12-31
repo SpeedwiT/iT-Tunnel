@@ -10,6 +10,10 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +58,33 @@ func bestLinkInfo(m *mesh.Engine) (int64, string) {
 		}
 	}
 	return 0, ""
+}
+
+var pingAvgRe = regexp.MustCompile(`=\s*[\d.]+/([\d.]+)/`)
+
+func quickRemoteRTT(remoteAddr net.Addr) int64 {
+	if remoteAddr == nil {
+		return 0
+	}
+	host, _, err := net.SplitHostPort(remoteAddr.String())
+	if err != nil {
+		host = remoteAddr.String()
+	}
+	if host == "" || host == "127.0.0.1" || host == "::1" {
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ping", "-c", "1", "-W", "1", host).CombinedOutput()
+	if err != nil {
+		return 0
+	}
+	if m := pingAvgRe.FindStringSubmatch(string(out)); len(m) == 2 {
+		if ms, e := strconv.ParseFloat(strings.TrimSpace(m[1]), 64); e == nil && ms > 0 {
+			return int64(ms + 0.5)
+		}
+	}
+	return 0
 }
 
 // Server runs on the Iran entry node.
@@ -218,8 +249,17 @@ func (s *Server) Run(ctx context.Context) error {
 			case <-tk.C:
 				s.mu.RLock()
 				n := len(s.uplinks)
+				var rem net.Addr
+				var proto string
+				if n > 0 {
+					rem = s.uplinks[0].conn.RemoteAddr()
+					proto = s.uplinks[0].proto
+				}
 				s.mu.RUnlock()
-				rtt, proto := bestLinkInfo(s.mesh)
+				var rtt int64
+				if n > 0 {
+					rtt = quickRemoteRTT(rem)
+				}
 				writeLiveState(string(s.cfg.Role), true, n, rtt, proto)
 			}
 		}
