@@ -180,7 +180,7 @@ func RunMenu(version string) error {
 		menuItem("6", "Test Server & Link", "Ping, jitter, loss & DL")
 		menuItem("7", "Update from GitHub", "SHA-256 verified update")
 		menuItem("8", "Self-Benchmark", "Adaptive FEC & Safe-MSS")
-		menuItem("9", "Delete Tunnel", "Remove config & reset")
+		menuItem("9", "Uninstall iT Tunnel", "Remove binary & all data")
 		boxSep()
 		menuItemExit("0", "Exit", "Close iT Tunnel menu")
 		boxBot()
@@ -221,7 +221,9 @@ func RunMenu(version string) error {
 			runBenchMenu()
 			pause(r)
 		case "9":
-			deleteTunnelConfig(r)
+			if uninstallProject(r) {
+				return nil
+			}
 			pause(r)
 		case "0":
 			fmt.Printf("  %s[%s■%s] %sSession closed.%s\n\n", cGray, cRed, cGray, cSilver, cReset)
@@ -830,6 +832,39 @@ func deleteTunnelConfig(r *bufio.Reader) bool {
 	}
 	_ = os.Remove(proxy.LiveStatePath)
 	fmt.Printf("  %s[✓] Tunnel deleted successfully.%s\n", cRed+cBold, cReset)
+	return true
+}
+
+func uninstallProject(r *bufio.Reader) bool {
+	boxTop()
+	boxBand(fmt.Sprintf("  %s[!] UNINSTALL iT TUNNEL%s   %sFULL REMOVAL%s", cWhite+cBold, cReset, cSilver, cReset))
+	boxSep()
+	boxRow(fmt.Sprintf("  %sThis will permanently remove:%s", cWhite, cReset))
+	boxRow(fmt.Sprintf("    %s•%s All configs  (%s/etc/ittunnel%s)", cRed, cReset, cGray, cReset))
+	boxRow(fmt.Sprintf("    %s•%s Live state   (%s/tmp/ittunnel.state%s)", cRed, cReset, cGray, cReset))
+	boxRow(fmt.Sprintf("    %s•%s Binary       (%s/usr/local/bin/ittunnel%s)", cRed, cReset, cGray, cReset))
+	boxBot()
+
+	fmt.Printf("\n  %s▸%s Uninstall entire iT Tunnel project? %s[y/N]%s: ", cRed+cBold, cReset, cWhite+cBold, cReset)
+	ans := strings.ToLower(strings.TrimSpace(readLine(r)))
+	if ans != "y" && ans != "yes" {
+		fmt.Printf("  %sCanceled — iT Tunnel kept intact.%s\n", cGray, cReset)
+		return false
+	}
+
+	_ = os.RemoveAll(filepath.Dir(DefaultConfigPath))
+	_ = os.Remove(proxy.LiveStatePath)
+
+	exePath, err := os.Executable()
+	if err == nil {
+		if real, rerr := filepath.EvalSymlinks(exePath); rerr == nil {
+			exePath = real
+		}
+		_ = os.Remove(exePath)
+	}
+	_ = os.Remove("/usr/local/bin/ittunnel")
+
+	fmt.Printf("\n  %s[✓] iT Tunnel completely uninstalled from this server.%s\n\n", cRed+cBold, cReset)
 	return true
 }
 
