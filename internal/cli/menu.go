@@ -160,10 +160,10 @@ func RunMenu(version string) error {
 		menuItem("3", "List Protocols", "6 smart transport layers")
 		menuItem("4", "Config Status", "Endpoints & port forwards")
 		menuItem("5", "Edit Tunnel & Ports", "Transports, ports & MTU")
-		menuItem("6", "Delete Tunnel", "Remove config & reset")
-		menuItem("7", "Test Server & Link", "Ping, jitter, loss & DL")
-		menuItem("8", "Update from GitHub", "SHA-256 verified update")
-		menuItem("9", "Self-Benchmark", "Adaptive FEC & Safe-MSS")
+		menuItem("6", "Test Server & Link", "Ping, jitter, loss & DL")
+		menuItem("7", "Update from GitHub", "SHA-256 verified update")
+		menuItem("8", "Self-Benchmark", "Adaptive FEC & Safe-MSS")
+		menuItem("9", "Delete Tunnel", "Remove config & reset")
 		boxSep()
 		menuItemExit("0", "Exit", "Close iT Tunnel menu")
 		boxBot()
@@ -194,17 +194,17 @@ func RunMenu(version string) error {
 		case "5":
 			manageTunnel(r)
 		case "6":
-			deleteTunnelConfig(r)
-			pause(r)
-		case "7":
 			RunDiagnosticsMenu(r, DefaultConfigPath)
-		case "8":
+		case "7":
 			if err := RunUpdater(r, version, false); err != nil {
 				printErrorBox(err.Error())
 			}
 			pause(r)
-		case "9":
+		case "8":
 			runBenchMenu()
+			pause(r)
+		case "9":
+			deleteTunnelConfig(r)
 			pause(r)
 		case "0":
 			fmt.Printf("  %s[%s■%s] %sSession closed.%s\n\n", cGray, cRed, cGray, cSilver, cReset)
@@ -752,8 +752,9 @@ func deleteTunnelConfig(r *bufio.Reader) bool {
 	boxRow(fmt.Sprintf("  Target: %s%s%s", cRed, DefaultConfigPath, cReset))
 	boxRow(fmt.Sprintf("  %sThis removes all transports, keys, and port forwards.%s", cGray, cReset))
 	boxBot()
-	fmt.Printf("\n  Type %sDELETE%s to confirm: ", cRed+cBold, cReset)
-	if strings.TrimSpace(readLine(r)) != "DELETE" {
+	fmt.Printf("\n  %s▸%s Confirm delete? %s[y/N]%s: ", cRed+cBold, cReset, cWhite+cBold, cReset)
+	ans := strings.ToLower(strings.TrimSpace(readLine(r)))
+	if ans != "y" && ans != "yes" {
 		fmt.Printf("  %sCanceled — configuration kept intact.%s\n", cGray, cReset)
 		return false
 	}
