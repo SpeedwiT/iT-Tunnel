@@ -2,8 +2,10 @@ package cli
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/SpeedwiT/iT-Tunnel/internal/frame"
 	"github.com/SpeedwiT/iT-Tunnel/internal/mesh"
 	"github.com/SpeedwiT/iT-Tunnel/internal/protocol"
+	"github.com/SpeedwiT/iT-Tunnel/internal/proxy"
 )
 
 const DefaultConfigPath = "/etc/ittunnel/config.json"
@@ -132,12 +135,26 @@ func printStatusBar() {
 			enabled++
 		}
 	}
+	stateDot := cGray + "○" + cReset
+	stateTxt := cGray + "OFFLINE" + cReset
+	if data, rerr := os.ReadFile(proxy.LiveStatePath); rerr == nil {
+		var st proxy.LiveState
+		if json.Unmarshal(data, &st) == nil && time.Now().Unix()-st.UpdatedAt <= 12 && st.Running {
+			if st.Connected > 0 {
+				stateDot = cRed + "●" + cReset
+				stateTxt = cWhite + cBold + "ACTIVE" + cReset
+			} else {
+				stateDot = cRedMid + "◐" + cReset
+				stateTxt = cSilver + "WAITING" + cReset
+			}
+		}
+	}
 	meshTxt := cWhite + cBold + "ON" + cReset
 	if !cfg.AutoMesh {
 		meshTxt = cRed + "OFF" + cReset
 	}
-	line := fmt.Sprintf("  %s●%s %sACTIVE%s  %s│%s  ROLE: %s%s%s  %s│%s  MESH: %s  %s│%s  LINKS: %s%d/6%s",
-		cRed, cReset, cWhite+cBold, cReset, cRedDim, cReset,
+	line := fmt.Sprintf("  %s %s  %s│%s  ROLE: %s%s%s  %s│%s  MESH: %s  %s│%s  LINKS: %s%d/6%s",
+		stateDot, stateTxt, cRedDim, cReset,
 		cRed+cBold, strings.ToUpper(string(cfg.Role)), cReset,
 		cRedDim, cReset, meshTxt, cRedDim, cReset, cWhite+cBold, enabled, cReset)
 	boxBand(line)
@@ -745,24 +762,74 @@ func editTunnelSettings(r *bufio.Reader, cfg *config.Config) {
 	}
 }
 
+func listTunnelConfigs() []string {
+	dir := filepath.Dir(DefaultConfigPath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if _, serr := os.Stat(DefaultConfigPath); serr == nil {
+			return []string{DefaultConfigPath}
+		}
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out
+}
+
 func deleteTunnelConfig(r *bufio.Reader) bool {
+	files := listTunnelConfigs()
+	if len(files) == 0 {
+		boxTop()
+		boxBand(fmt.Sprintf("  %s▸ DELETE TUNNEL%s", cWhite+cBold, cReset))
+		boxSep()
+		boxRow(fmt.Sprintf("  %sNo tunnel configurations found.%s", cGray, cReset))
+		boxBot()
+		return false
+	}
+
 	boxTop()
-	boxBand(fmt.Sprintf("  %s[!] DELETE TUNNEL CONFIG%s", cWhite+cBold, cReset))
+	boxBand(fmt.Sprintf("  %s▸ DELETE TUNNEL%s   %sSELECT BY NUMBER%s", cWhite+cBold, cReset, cSilver, cReset))
 	boxSep()
-	boxRow(fmt.Sprintf("  Target: %s%s%s", cRed, DefaultConfigPath, cReset))
-	boxRow(fmt.Sprintf("  %sThis removes all transports, keys, and port forwards.%s", cGray, cReset))
+	for i, f := range files {
+		summary := filepath.Base(f)
+		if c, err := config.Load(f); err == nil {
+			summary = fmt.Sprintf("%-10s  %s │ %d links │ %d fw", c.Name, strings.ToUpper(string(c.Role)), len(c.Endpoints), len(c.Forwards))
+		}
+		boxRow(fmt.Sprintf("  %s[%d]%s %s%s%s", cRed+cBold, i+1, cReset, cWhite, summary, cReset))
+	}
+	boxSep()
+	menuItemExit("0", "Cancel", "Keep all tunnels")
 	boxBot()
-	fmt.Printf("\n  %s▸%s Confirm delete? %s[y/N]%s: ", cRed+cBold, cReset, cWhite+cBold, cReset)
+
+	fmt.Printf("\n  %s▸%s Select tunnel number to delete %s[1-%d, 0=cancel]%s: ", cRed+cBold, cReset, cGray, len(files), cReset)
+	sel := strings.TrimSpace(readLine(r))
+	if sel == "0" || sel == "" {
+		fmt.Printf("  %sCanceled.%s\n", cGray, cReset)
+		return false
+	}
+	idx, err := strconv.Atoi(sel)
+	if err != nil || idx < 1 || idx > len(files) {
+		fmt.Printf("  %s[!] Invalid tunnel number.%s\n", cRed, cReset)
+		return false
+	}
+	target := files[idx-1]
+
+	fmt.Printf("\n  %s▸%s Delete %s%s%s? Confirm %s[y/N]%s: ", cRed+cBold, cReset, cWhite+cBold, filepath.Base(target), cReset, cRed+cBold, cReset)
 	ans := strings.ToLower(strings.TrimSpace(readLine(r)))
 	if ans != "y" && ans != "yes" {
 		fmt.Printf("  %sCanceled — configuration kept intact.%s\n", cGray, cReset)
 		return false
 	}
-	if err := os.Remove(DefaultConfigPath); err != nil {
+	if err := os.Remove(target); err != nil {
 		printErrorBox(err.Error())
 		return false
 	}
-	fmt.Printf("  %s[✓] Tunnel configuration deleted.%s\n", cRed+cBold, cReset)
+	_ = os.Remove(proxy.LiveStatePath)
+	fmt.Printf("  %s[✓] Tunnel deleted successfully.%s\n", cRed+cBold, cReset)
 	return true
 }
 

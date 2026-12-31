@@ -3,11 +3,13 @@ package proxy
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,29 @@ import (
 	"github.com/SpeedwiT/iT-Tunnel/internal/mesh"
 	"github.com/SpeedwiT/iT-Tunnel/internal/protocol"
 )
+
+// LiveStatePath holds the lightweight JSON heartbeat written by Server/Client.
+const LiveStatePath = "/tmp/ittunnel.state"
+
+// LiveState represents real-time peer connectivity for the CLI status bar.
+type LiveState struct {
+	Role      string `json:"role"`
+	Running   bool   `json:"running"`
+	Connected int    `json:"connected"`
+	UpdatedAt int64  `json:"updated_at"` // unix seconds
+}
+
+func writeLiveState(role string, running bool, connected int) {
+	st := LiveState{
+		Role:      role,
+		Running:   running,
+		Connected: connected,
+		UpdatedAt: time.Now().Unix(),
+	}
+	if data, err := json.Marshal(st); err == nil {
+		_ = os.WriteFile(LiveStatePath, data, 0o600)
+	}
+}
 
 // Server runs on the Iran entry node.
 // It listens on all enabled transport endpoints (HyperBBR-X, QUIC-Masque, Reality-Mux,
@@ -168,8 +193,27 @@ func (s *Server) Run(ctx context.Context) error {
 		}(fln, fw.Target)
 	}
 
+	writeLiveState(string(s.cfg.Role), true, 0)
+	go func() {
+		tk := time.NewTicker(3 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				writeLiveState(string(s.cfg.Role), false, 0)
+				return
+			case <-tk.C:
+				s.mu.RLock()
+				n := len(s.uplinks)
+				s.mu.RUnlock()
+				writeLiveState(string(s.cfg.Role), true, n)
+			}
+		}
+	}()
+
 	<-ctx.Done()
 	wg.Wait()
+	writeLiveState(string(s.cfg.Role), false, 0)
 	return nil
 }
 
@@ -192,7 +236,9 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, ep config.Endp
 		}
 		s.mu.Lock()
 		s.uplinks = append(s.uplinks, up)
+		n := len(s.uplinks)
 		s.mu.Unlock()
+		writeLiveState(string(s.cfg.Role), true, n)
 		s.mesh.RecordProbeSuccess(name, 10*time.Millisecond)
 		s.logger.Printf("[uplink] connected via %s from %s", ep.Protocol, conn.RemoteAddr())
 		go s.readUplink(up)
@@ -275,20 +321,23 @@ func (s *Server) pickUplink() *uplink {
 
 func (s *Server) removeUplink(target *uplink) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for i, u := range s.uplinks {
 		if u == target {
 			s.uplinks = append(s.uplinks[:i], s.uplinks[i+1:]...)
-			return
+			break
 		}
 	}
+	n := len(s.uplinks)
+	s.mu.Unlock()
+	writeLiveState(string(s.cfg.Role), true, n)
 }
 
 // Client runs on the Kharej (outside) node and maintains smart Auto-Mesh uplinks to Iran.
 type Client struct {
-	cfg    *config.Config
-	mesh   *mesh.Engine
-	logger *log.Logger
+	cfg       *config.Config
+	mesh      *mesh.Engine
+	logger    *log.Logger
+	connected atomic.Int32
 }
 
 // NewClient constructs an iT Tunnel Kharej client.
@@ -321,8 +370,23 @@ func (c *Client) Run(ctx context.Context) error {
 			c.maintainEndpoint(ctx, t, e)
 		}(tr, ep)
 	}
+	writeLiveState(string(c.cfg.Role), true, 0)
+	go func() {
+		tk := time.NewTicker(3 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				writeLiveState(string(c.cfg.Role), false, 0)
+				return
+			case <-tk.C:
+				writeLiveState(string(c.cfg.Role), true, int(c.connected.Load()))
+			}
+		}
+	}()
 	<-ctx.Done()
 	wg.Wait()
+	writeLiveState(string(c.cfg.Role), false, 0)
 	return nil
 }
 
@@ -350,7 +414,9 @@ func (c *Client) maintainEndpoint(ctx context.Context, tr protocol.Transport, ep
 		backoff = time.Second
 		c.mesh.RecordProbeSuccess(name, time.Since(start))
 		c.logger.Printf("[connected] %-12s %s", tr.Spec().DisplayName, ep.Address)
+		writeLiveState(string(c.cfg.Role), true, int(c.connected.Add(1)))
 		c.serveConn(ctx, name, conn)
+		writeLiveState(string(c.cfg.Role), true, int(c.connected.Add(-1)))
 		c.mesh.RecordProbeFailure(name)
 	}
 }
