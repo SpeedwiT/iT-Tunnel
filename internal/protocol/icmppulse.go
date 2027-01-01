@@ -338,11 +338,8 @@ func (c *pulseConn) clientReadLoop() {
 func (c *pulseConn) enqueue(data []byte) {
 	select {
 	case c.inCh <- data:
-	default:
-		select {
-		case <-c.inCh:
-		default:
-		}
+	case <-c.closed:
+	case <-time.After(50 * time.Millisecond):
 		select {
 		case c.inCh <- data:
 		default:

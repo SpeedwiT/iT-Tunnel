@@ -41,7 +41,7 @@ var (
 
 var emgChannels = []titanProto{
 	{name: "ah", netw: "ip4:51"},
-	{name: "sctp", netw: "ip4:132"},
+	{name: "esp", netw: "ip4:50"},
 	{name: "ipcomp", netw: "ip4:108"},
 	{name: "udplite", netw: "ip4:136"},
 }
@@ -370,11 +370,8 @@ func (c *emgConn) clientReadLoop(sock titanSocket) {
 func (c *emgConn) enqueue(data []byte) {
 	select {
 	case c.inCh <- data:
-	default:
-		select {
-		case <-c.inCh:
-		default:
-		}
+	case <-c.closed:
+	case <-time.After(50 * time.Millisecond):
 		select {
 		case c.inCh <- data:
 		default:
@@ -435,8 +432,8 @@ func (c *emgConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	// 480B micro-frames bypass aggressive packet-size filters on weak Iran routes.
-	const chunk = 480
+	// 1050B fits a full 1000B mux frame inside ONE atomic AH/ESP packet (zero fragmentation).
+	const chunk = 1050
 	total := 0
 	numSocks := len(c.socks)
 	for len(p) > 0 {

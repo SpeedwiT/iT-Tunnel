@@ -48,7 +48,6 @@ var titanChannels = []titanProto{
 	{name: "esp", netw: "ip4:50"},
 	{name: "icmp", netw: "ip4:icmp", isICMP: true},
 	{name: "ah", netw: "ip4:51"},
-	{name: "sctp", netw: "ip4:132"},
 }
 
 func (TitanL3) Spec() Spec {
@@ -493,11 +492,8 @@ func (c *titanConn) clientReadLoop(sock titanSocket) {
 func (c *titanConn) enqueue(data []byte) {
 	select {
 	case c.inCh <- data:
-	default:
-		select {
-		case <-c.inCh:
-		default:
-		}
+	case <-c.closed:
+	case <-time.After(50 * time.Millisecond):
 		select {
 		case c.inCh <- data:
 		default:

@@ -680,24 +680,45 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 func writeMuxFrame(w io.Writer, f frame.Frame) error {
 	raw := f.Encode()
 	pkt := make([]byte, 4+len(raw))
-	binary.BigEndian.PutUint32(pkt[:4], uint32(len(raw)))
+	pkt[0] = 0xA7
+	pkt[1] = 0x5E
+	binary.BigEndian.PutUint16(pkt[2:4], uint16(len(raw)))
 	copy(pkt[4:], raw)
 	_, err := w.Write(pkt)
 	return err
 }
 
 func readMuxFrame(r io.Reader) (frame.Frame, error) {
-	var lb [4]byte
-	if _, err := io.ReadFull(r, lb[:]); err != nil {
-		return frame.Frame{}, err
+	var b [1]byte
+	var lb [2]byte
+	for {
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return frame.Frame{}, err
+		}
+		if b[0] != 0xA7 {
+			continue
+		}
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return frame.Frame{}, err
+		}
+		if b[0] != 0x5E {
+			continue
+		}
+		if _, err := io.ReadFull(r, lb[:]); err != nil {
+			return frame.Frame{}, err
+		}
+		n := int(binary.BigEndian.Uint16(lb[:]))
+		if n < frame.HeaderSize || n > frame.HeaderSize+frame.MaxFramePayload {
+			continue
+		}
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return frame.Frame{}, err
+		}
+		f, err := frame.Decode(buf)
+		if err != nil {
+			continue
+		}
+		return f, nil
 	}
-	n := int(binary.BigEndian.Uint32(lb[:]))
-	if n < frame.HeaderSize || n > frame.HeaderSize+frame.MaxFramePayload {
-		return frame.Frame{}, fmt.Errorf("bad frame size %d", n)
-	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return frame.Frame{}, err
-	}
-	return frame.Decode(buf)
 }

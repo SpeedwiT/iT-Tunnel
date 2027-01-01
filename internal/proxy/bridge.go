@@ -138,10 +138,17 @@ type uplink struct {
 	once     sync.Once
 }
 
+const (
+	muxMagic0 byte = 0xA7
+	muxMagic1 byte = 0x5E
+)
+
 func (u *uplink) send(f frame.Frame) error {
 	raw := f.Encode()
 	pkt := make([]byte, 4+len(raw))
-	binary.BigEndian.PutUint32(pkt[:4], uint32(len(raw)))
+	pkt[0] = muxMagic0
+	pkt[1] = muxMagic1
+	binary.BigEndian.PutUint16(pkt[2:4], uint16(len(raw)))
 	copy(pkt[4:], raw)
 	u.wmu.Lock()
 	defer u.wmu.Unlock()
@@ -163,19 +170,40 @@ func (u *uplink) close() {
 }
 
 func readFrame(r io.Reader) (frame.Frame, error) {
-	var lb [4]byte
-	if _, err := io.ReadFull(r, lb[:]); err != nil {
-		return frame.Frame{}, err
+	// Self-synchronizing reader: scans for muxMagic0/muxMagic1 so a single dropped or
+	// out-of-order datagram NEVER tears down the uplink for all other users.
+	var b [1]byte
+	var lb [2]byte
+	for {
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return frame.Frame{}, err
+		}
+		if b[0] != muxMagic0 {
+			continue
+		}
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return frame.Frame{}, err
+		}
+		if b[0] != muxMagic1 {
+			continue
+		}
+		if _, err := io.ReadFull(r, lb[:]); err != nil {
+			return frame.Frame{}, err
+		}
+		n := int(binary.BigEndian.Uint16(lb[:]))
+		if n < frame.HeaderSize || n > frame.HeaderSize+frame.MaxFramePayload {
+			continue
+		}
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return frame.Frame{}, err
+		}
+		f, err := frame.Decode(buf)
+		if err != nil {
+			continue
+		}
+		return f, nil
 	}
-	n := int(binary.BigEndian.Uint32(lb[:]))
-	if n < frame.HeaderSize || n > frame.HeaderSize+frame.MaxFramePayload {
-		return frame.Frame{}, errors.New("invalid multiplexed frame length")
-	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return frame.Frame{}, err
-	}
-	return frame.Decode(buf)
 }
 
 // NewServer constructs an iT Tunnel Iran server.

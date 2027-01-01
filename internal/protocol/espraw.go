@@ -308,11 +308,9 @@ func (c *espConn) clientReadLoop() {
 func (c *espConn) enqueue(data []byte) {
 	select {
 	case c.inCh <- data:
-	default:
-		select {
-		case <-c.inCh:
-		default:
-		}
+	case <-c.closed:
+	case <-time.After(50 * time.Millisecond):
+		// Last-resort drop only if reader is completely wedged.
 		select {
 		case c.inCh <- data:
 		default:
