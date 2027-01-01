@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/SpeedwiT/iT-Tunnel/internal/config"
 )
 
 const (
@@ -23,7 +25,7 @@ func detectBinaryPath() string {
 	return binPath
 }
 
-// InstallAndStartService creates, enables, and starts the default background systemd unit.
+// InstallAndStartService creates, enables on boot, and starts the default background systemd unit.
 func InstallAndStartService(role string) error {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return fmt.Errorf("systemctl not found (run manually: sudo ittunnel %s)", role)
@@ -49,12 +51,12 @@ WantedBy=multi-user.target
 	}
 	return runSystemctl(
 		[]string{"daemon-reload"},
-		[]string{"enable", "ittunnel.service"},
+		[]string{"enable", "--now", "ittunnel.service"},
 		[]string{"restart", "ittunnel.service"},
 	)
 }
 
-// InstallAndStartNamedService creates, enables, and starts an independent systemd unit
+// InstallAndStartNamedService creates, enables on boot, and starts an independent systemd unit
 // for a specific tunnel config file (/etc/ittunnel/<name>.json) so multiple tunnels run in parallel.
 func InstallAndStartNamedService(name, role, cfgPath string) error {
 	if _, err := exec.LookPath("systemctl"); err != nil {
@@ -83,9 +85,48 @@ WantedBy=multi-user.target
 	}
 	return runSystemctl(
 		[]string{"daemon-reload"},
-		[]string{"enable", unitName},
+		[]string{"enable", "--now", unitName},
 		[]string{"restart", unitName},
 	)
+}
+
+// EnsureAllServicesRunning scans /etc/ittunnel/*.json and automatically enables on boot
+// and restarts every tunnel's systemd service. Returns the number of services started.
+func EnsureAllServicesRunning() int {
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return 0
+	}
+	dir := filepath.Dir(DefaultConfigPath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		cfg, err := config.Load(path)
+		if err != nil {
+			continue
+		}
+		role := "server"
+		if cfg.Role == config.RoleKharej {
+			role = "client"
+		}
+		if path == DefaultConfigPath {
+			if InstallAndStartService(role) == nil {
+				count++
+			}
+		} else {
+			name := strings.TrimSuffix(e.Name(), ".json")
+			if InstallAndStartNamedService(name, role, path) == nil {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 // StopAndRemoveNamedService stops, disables, and removes a named tunnel's systemd unit.

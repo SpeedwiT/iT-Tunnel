@@ -575,7 +575,7 @@ func setupIran(r *bufio.Reader) error {
 		}
 	}
 
-	svcStatus := cRed + cBold + "RUNNING (systemd)" + cReset
+	svcStatus := cGreen + cBold + "RUNNING & ENABLED (systemd)" + cReset
 	var svcErr error
 	if savePath == DefaultConfigPath {
 		svcErr = InstallAndStartService("server")
@@ -583,7 +583,7 @@ func setupIran(r *bufio.Reader) error {
 		svcErr = InstallAndStartNamedService(tName, "server", savePath)
 	}
 	if svcErr != nil {
-		svcStatus = cGray + "manual (sudo ittunnel server)" + cReset
+		svcStatus = cRed + trimStr(svcErr.Error(), 44) + cReset
 	}
 
 	fmt.Println()
@@ -630,9 +630,9 @@ func setupKharej(r *bufio.Reader) error {
 	if err := cfg.Save(DefaultConfigPath); err != nil {
 		return err
 	}
-	svcStatus := cRed + cBold + "RUNNING (systemd)" + cReset
+	svcStatus := cGreen + cBold + "RUNNING & ENABLED (systemd)" + cReset
 	if svcErr := InstallAndStartService("client"); svcErr != nil {
-		svcStatus = cGray + "manual (sudo ittunnel client)" + cReset
+		svcStatus = cRed + trimStr(svcErr.Error(), 44) + cReset
 	}
 
 	fmt.Println()
