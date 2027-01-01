@@ -127,14 +127,15 @@ type Server struct {
 }
 
 type uplink struct {
-	name    string
-	proto   string
-	conn    net.Conn
-	wmu     sync.Mutex
-	mu      sync.Mutex
-	streams map[uint32]net.Conn
-	closed  chan struct{}
-	once    sync.Once
+	name     string
+	proto    string
+	conn     net.Conn
+	wmu      sync.Mutex
+	mu       sync.Mutex
+	streams  map[uint32]net.Conn
+	lastSeen atomic.Int64 // unix seconds of last received frame
+	closed   chan struct{}
+	once     sync.Once
 }
 
 func (u *uplink) send(f frame.Frame) error {
@@ -275,13 +276,30 @@ func (s *Server) Run(ctx context.Context) error {
 				writeLiveState(s.cfg.Name, string(s.cfg.Role), false, 0, 0, 0, "", "")
 				return
 			case <-tk.C:
+				// Prune stale uplinks (e.g. after Kharej restart on connectionless raw ICMP/ESP)
+				nowSec := time.Now().Unix()
+				var stale []*uplink
+				s.mu.RLock()
+				for _, u := range s.uplinks {
+					if ls := u.lastSeen.Load(); ls > 0 && nowSec-ls > 15 {
+						stale = append(stale, u)
+					}
+				}
+				s.mu.RUnlock()
+				for _, u := range stale {
+					s.logger.Printf("[uplink] pruning stale session %s (%s)", u.name, u.conn.RemoteAddr())
+					u.close()
+					s.removeUplink(u)
+				}
+
 				s.mu.RLock()
 				n := len(s.uplinks)
 				var rem net.Addr
 				var proto string
 				if n > 0 {
-					rem = s.uplinks[0].conn.RemoteAddr()
-					proto = s.uplinks[0].proto
+					last := s.uplinks[n-1]
+					rem = last.conn.RemoteAddr()
+					proto = last.proto
 				}
 				s.mu.RUnlock()
 				cur := s.rxBytes.Load() + s.txBytes.Load()
@@ -329,10 +347,25 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, ep config.Endp
 			streams: make(map[uint32]net.Conn),
 			closed:  make(chan struct{}),
 		}
+		up.lastSeen.Store(time.Now().Unix())
 		s.mu.Lock()
-		s.uplinks = append(s.uplinks, up)
+		// Keep only the newest uplink per (protocol, peerIP) so restarted clients never stall behind a dead session.
+		peerIP := extractIP(conn.RemoteAddr())
+		var evicted []*uplink
+		kept := s.uplinks[:0]
+		for _, old := range s.uplinks {
+			if old.name == name && extractIP(old.conn.RemoteAddr()) == peerIP && peerIP != "127.0.0.1" && peerIP != "::1" {
+				evicted = append(evicted, old)
+				continue
+			}
+			kept = append(kept, old)
+		}
+		s.uplinks = append(kept, up)
 		n := len(s.uplinks)
 		s.mu.Unlock()
+		for _, old := range evicted {
+			old.close()
+		}
 		writeLiveState(s.cfg.Name, string(s.cfg.Role), true, n, 0, 0, ep.Protocol, extractIP(conn.RemoteAddr()))
 		s.mesh.RecordProbeSuccess(name, 10*time.Millisecond)
 		s.logger.Printf("[uplink] connected via %s from %s", ep.Protocol, conn.RemoteAddr())
@@ -351,6 +384,7 @@ func (s *Server) readUplink(up *uplink) {
 		if err != nil {
 			return
 		}
+		up.lastSeen.Store(time.Now().Unix())
 		s.rxBytes.Add(int64(len(f.Payload)))
 		switch f.Type {
 		case frame.TypeProbe:
@@ -408,9 +442,10 @@ func (s *Server) pickUplink() *uplink {
 	if len(s.uplinks) == 0 {
 		return nil
 	}
-	for _, u := range s.uplinks {
-		if u.name == active {
-			return u
+	// Prefer the NEWEST live uplink matching the active route.
+	for i := len(s.uplinks) - 1; i >= 0; i-- {
+		if s.uplinks[i].name == active {
+			return s.uplinks[i]
 		}
 	}
 	return s.uplinks[len(s.uplinks)-1]
