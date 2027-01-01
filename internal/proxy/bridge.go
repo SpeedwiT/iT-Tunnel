@@ -243,6 +243,9 @@ func (s *Server) Run(ctx context.Context) error {
 				if err != nil {
 					return
 				}
+				if nc, ok := uc.(*net.TCPConn); ok {
+					_ = nc.SetNoDelay(true)
+				}
 				up := s.pickUplink()
 				if up == nil {
 					_ = uc.Close()
@@ -422,7 +425,9 @@ func (s *Server) pipeUserToUplink(up *uplink, id uint32, c net.Conn) {
 		up.mu.Unlock()
 		_ = up.send(frame.Frame{Type: frame.TypeClose, StreamID: id})
 	}()
-	buf := make([]byte, 8192)
+	// Keep each frame <= 1000B payload (~1017B encoded) so it fits inside
+	// ONE single atomic raw IP packet on ICMP-Pulse, ESP-Raw, and Titan-L3.
+	buf := make([]byte, 1000)
 	for {
 		n, err := c.Read(buf)
 		if n > 0 {
@@ -663,7 +668,9 @@ func (c *Client) openTarget(up *uplink, id uint32, target string) {
 		up.mu.Unlock()
 		_ = up.send(frame.Frame{Type: frame.TypeClose, StreamID: id})
 	}()
-	buf := make([]byte, 8192)
+	// Keep each frame <= 1000B payload (~1017B encoded) so it fits inside
+	// ONE single atomic raw IP packet on ICMP-Pulse, ESP-Raw, and Titan-L3.
+	buf := make([]byte, 1000)
 	for {
 		n, err := tc.Read(buf)
 		if n > 0 {

@@ -558,7 +558,8 @@ func (c *titanConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	const chunk = 1000
+	// 1050B fits a full 1000B TypeData frame + mux header in ONE single atomic packet.
+	const chunk = 1050
 	total := 0
 	numSocks := len(c.socks)
 	for len(p) > 0 {
