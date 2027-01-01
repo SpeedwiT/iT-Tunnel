@@ -400,11 +400,12 @@ func (s *Server) readUplink(up *uplink) {
 			up.mu.Lock()
 			c := up.streams[f.StreamID]
 			up.mu.Unlock()
-			if c != nil {
-				if _, err := c.Write(f.Payload); err != nil {
-					_ = c.Close()
+				if c != nil {
+					_ = c.SetWriteDeadline(time.Now().Add(1500 * time.Millisecond))
+					if _, err := c.Write(f.Payload); err != nil {
+						_ = c.Close()
+					}
 				}
-			}
 		case frame.TypeClose:
 			up.mu.Lock()
 			c := up.streams[f.StreamID]
@@ -417,7 +418,18 @@ func (s *Server) readUplink(up *uplink) {
 	}
 }
 
+const streamIdleTimeout = 90 * time.Second
+
+func tuneTCPConn(c net.Conn) {
+	if nc, ok := c.(*net.TCPConn); ok {
+		_ = nc.SetNoDelay(true)
+		_ = nc.SetKeepAlive(true)
+		_ = nc.SetKeepAlivePeriod(30 * time.Second)
+	}
+}
+
 func (s *Server) pipeUserToUplink(up *uplink, id uint32, c net.Conn) {
+	tuneTCPConn(c)
 	defer func() {
 		_ = c.Close()
 		up.mu.Lock()
@@ -429,6 +441,7 @@ func (s *Server) pipeUserToUplink(up *uplink, id uint32, c net.Conn) {
 	// ONE single atomic raw IP packet on ICMP-Pulse, ESP-Raw, and Titan-L3.
 	buf := make([]byte, 1000)
 	for {
+		_ = c.SetReadDeadline(time.Now().Add(streamIdleTimeout))
 		n, err := c.Read(buf)
 		if n > 0 {
 			part := make([]byte, n)
@@ -633,6 +646,7 @@ func (c *Client) serveConn(ctx context.Context, name string, conn net.Conn) {
 			tc := up.streams[f.StreamID]
 			up.mu.Unlock()
 			if tc != nil {
+				_ = tc.SetWriteDeadline(time.Now().Add(1500 * time.Millisecond))
 				if _, err := tc.Write(f.Payload); err != nil {
 					_ = tc.Close()
 				}
@@ -655,9 +669,7 @@ func (c *Client) openTarget(up *uplink, id uint32, target string) {
 		_ = up.send(frame.Frame{Type: frame.TypeClose, StreamID: id})
 		return
 	}
-	if nc, ok := tc.(*net.TCPConn); ok {
-		_ = nc.SetNoDelay(true)
-	}
+	tuneTCPConn(tc)
 	up.mu.Lock()
 	up.streams[id] = tc
 	up.mu.Unlock()
@@ -672,6 +684,7 @@ func (c *Client) openTarget(up *uplink, id uint32, target string) {
 	// ONE single atomic raw IP packet on ICMP-Pulse, ESP-Raw, and Titan-L3.
 	buf := make([]byte, 1000)
 	for {
+		_ = tc.SetReadDeadline(time.Now().Add(streamIdleTimeout))
 		n, err := tc.Read(buf)
 		if n > 0 {
 			part := make([]byte, n)
