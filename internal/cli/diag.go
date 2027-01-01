@@ -55,7 +55,7 @@ func RunDiagnosticsMenu(r *bufio.Reader, cfgPath string) {
 		boxRow(fmt.Sprintf("  Config status : %s", cfgBadge))
 		boxSep()
 		menuItem("1", "Probe Remote Server", "Ping & TCP test any IP")
-		menuItem("2", "Test Active Tunnel", "All 6 protocols & DL Mbps")
+		menuItem("2", "Test Active Tunnel", "All 7 protocols & DL Mbps")
 		menuItem("3", "Pre-Flight Check", "Ports, DNS & internet")
 		boxSep()
 		menuItemExit("0", "Back", "Return to main menu")
@@ -264,6 +264,14 @@ func runRemoteProbeInteractive(r *bufio.Reader) {
 			} else {
 				detail = "ICMP blocked"
 			}
+		case "espraw":
+			if pc, e := net.ListenPacket("ip4:50", "0.0.0.0"); e == nil {
+				_ = pc.Close()
+				status = cWhite + cBold + "ESP★ " + cReset
+				detail = "ip4:50 raw socket ready"
+			} else {
+				detail = "needs root (UDP fallback)"
+			}
 		}
 		boxRow(fmt.Sprintf("  %s%d.%s %-11s [%s]  %s%s%s", cRed+cBold, i+1, cReset, sp.DisplayName, status, cGray, detail, cReset))
 	}
@@ -309,6 +317,7 @@ func runPreflightCheck() {
 		{"stealthraw", "tcp", 7003},
 		{"ghostdns", "udp", 5353},
 		{"icmppulse", "udp", 7004},
+		{"espraw", "udp", 7005},
 	}
 	for _, pt := range ports {
 		addr := fmt.Sprintf("0.0.0.0:%d", pt.port)
@@ -504,16 +513,26 @@ func probeLocalListener(ep config.Endpoint, sp protocol.Spec) diagResult {
 	}
 	target := "127.0.0.1:" + port
 	network := "tcp"
-	if sp.Transport == "udp" || sp.Transport == "dns" || sp.Transport == "icmp" {
+	if sp.Transport == "udp" || sp.Transport == "dns" || sp.Transport == "icmp" || sp.Transport == "esp" {
 		network = "udp"
 	}
 	listening := false
-	if network == "tcp" {
+	if sp.Transport == "esp" || sp.Transport == "icmp" {
+		if data, rerr := os.ReadFile(proxy.LiveStatePath); rerr == nil {
+			var st proxy.LiveState
+			if json.Unmarshal(data, &st) == nil && st.Running && time.Now().Unix()-st.UpdatedAt <= 12 {
+				if st.ActiveProto == sp.Name || st.Connected > 0 {
+					listening = true
+				}
+			}
+		}
+	}
+	if !listening && network == "tcp" {
 		if c, e := net.DialTimeout("tcp", target, 1500*time.Millisecond); e == nil {
 			_ = c.Close()
 			listening = true
 		}
-	} else {
+	} else if !listening {
 		if pc, e := net.ListenPacket("udp", ep.Address); e != nil {
 			listening = true
 		} else {

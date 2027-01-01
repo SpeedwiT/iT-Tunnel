@@ -43,7 +43,7 @@ func Get(name string) (Transport, error) {
 	return t, nil
 }
 
-// All returns all 6 next-gen iT Tunnel protocols in smart priority order.
+// All returns all 7 next-gen iT Tunnel protocols in smart priority order.
 func All() []Spec {
 	order := []string{
 		"hyperbbrx",
@@ -52,6 +52,7 @@ func All() []Spec {
 		"stealthraw",
 		"ghostdns",
 		"icmppulse",
+		"espraw",
 	}
 	out := make([]Spec, 0, len(order))
 	for _, k := range order {

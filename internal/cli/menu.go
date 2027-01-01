@@ -519,6 +519,7 @@ func setupIran(r *bufio.Reader) error {
 		"stealthraw": "TCP  Stealth TCP_NODELAY",
 		"ghostdns":   "DNS  Survival Query/TXT",
 		"icmppulse":  "ICMP Raw Echo (DPI-proof)",
+		"espraw":     "ESP  Raw ip4:50 (Fast★)",
 	}
 	for i, ep := range cfg.Endpoints {
 		badge := cGreen + cBold + "READY" + cReset
@@ -526,6 +527,13 @@ func setupIran(r *bufio.Reader) error {
 			if pc, e := net.ListenPacket("ip4:icmp", "0.0.0.0"); e == nil {
 				_ = pc.Close()
 				badge = cGreen + cBold + "RAW★ " + cReset
+			} else {
+				badge = cYellow + "UDP  " + cReset
+			}
+		} else if ep.Protocol == "espraw" {
+			if pc, e := net.ListenPacket("ip4:50", "0.0.0.0"); e == nil {
+				_ = pc.Close()
+				badge = cGreen + cBold + "ESP★ " + cReset
 			} else {
 				badge = cYellow + "UDP  " + cReset
 			}
@@ -1209,6 +1217,7 @@ func PrintProtocols() {
 		"stealthraw": "TCP_NODELAY + AES-256-GCM (throttled UDP)",
 		"ghostdns":   "AES-256-GCM inside DNS Query / TXT packets",
 		"icmppulse":  "ICMP Echo pulse + auto UDP-encap fallback",
+		"espraw":     "Raw IPsec ESP (ip4:50) anti-drop survival tunnel",
 	}
 
 	boxTop()
