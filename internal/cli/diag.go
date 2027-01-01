@@ -42,7 +42,14 @@ type diagResult struct {
 // BOTH before a tunnel is configured (remote IP probe / pre-flight check) and after.
 func RunDiagnosticsMenu(r *bufio.Reader, cfgPath string) {
 	for {
-		cfg, cfgErr := config.Load(cfgPath)
+		activePath := cfgPath
+		cfg, cfgErr := config.Load(activePath)
+		if cfgErr != nil {
+			if files := listTunnelConfigs(); len(files) > 0 {
+				activePath = files[0]
+				cfg, cfgErr = config.Load(activePath)
+			}
+		}
 		cfgBadge := cGray + "not configured" + cReset
 		if cfgErr == nil {
 			cfgBadge = cWhite + cBold + strings.ToUpper(string(cfg.Role)) + cReset + cSilver + " ready" + cReset
@@ -71,7 +78,7 @@ func RunDiagnosticsMenu(r *bufio.Reader, cfgPath string) {
 			runRemoteProbeInteractive(r)
 			pause(r)
 		case "2":
-			if err := RunDiagnostics(cfgPath); err != nil {
+			if err := RunDiagnostics(activePath); err != nil {
 				printErrorBox(err.Error())
 			}
 			pause(r)

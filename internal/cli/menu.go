@@ -795,29 +795,122 @@ func _unusedOldShowStatus() {
 	boxBot()
 }
 
-func manageTunnel(r *bufio.Reader) {
-	for {
-		cfg, err := config.Load(DefaultConfigPath)
+func pickTunnelConfig(r *bufio.Reader) (string, *config.Config, bool) {
+	files := listTunnelConfigs()
+	if len(files) == 0 {
+		printErrorBox("No tunnel config found. Create one via [1] or [2] first.")
+		pause(r)
+		return "", nil, false
+	}
+	if len(files) == 1 {
+		c, err := config.Load(files[0])
 		if err != nil {
-			printErrorBox("No tunnel config found. Create one via [1] or [2] first.")
+			printErrorBox(err.Error())
 			pause(r)
+			return "", nil, false
+		}
+		return files[0], c, true
+	}
+	clearScreen()
+	boxTop()
+	boxBand(fmt.Sprintf("  %s▸ SELECT TUNNEL%s   %s%d CONFIGURED%s", cWhite+cBold, cReset, cSilver, len(files), cReset))
+	boxSep()
+	for i, f := range files {
+		c, err := config.Load(f)
+		if err != nil {
+			boxRow(fmt.Sprintf("  %s[%d]%s %s (invalid config)", cRed+cBold, i+1, cReset, filepath.Base(f)))
+			continue
+		}
+		st, ok := readTunnelLive(c.Name)
+		badge := cRed + "○ OFF " + cReset
+		pingTxt := "--"
+		if ok && st.Connected > 0 {
+			badge = cGreen + cBold + "● UP  " + cReset
+			if st.RTTMS > 0 {
+				pingTxt = fmt.Sprintf("%dms", st.RTTMS)
+			}
+		} else if ok {
+			badge = cYellow + cBold + "◐ WAIT" + cReset
+		}
+		proto := ""
+		for _, ep := range c.Endpoints {
+			if ep.Enabled {
+				proto = protoDisplayName(ep.Protocol)
+				break
+			}
+		}
+		port := ""
+		if len(c.Forwards) > 0 {
+			if idx := strings.LastIndex(c.Forwards[0].Listen, ":"); idx != -1 {
+				port = ":" + c.Forwards[0].Listen[idx+1:]
+			}
+		}
+		boxRow(fmt.Sprintf("  %s[%d]%s %s %-9s %-14s %-6s %s%s%s",
+			cRed+cBold, i+1, cReset, badge, c.Name, proto, port, cGreen+cBold, pingTxt, cReset))
+	}
+	boxSep()
+	menuItemExit("0", "Back", "Return to main menu")
+	boxBot()
+	fmt.Printf("\n  %s▸%s %sSelect tunnel%s %s[1-%d, 0=back]%s %s›%s ",
+		cRed+cBold, cReset, cWhite, cReset, cGray, len(files), cReset, cRed, cReset)
+	sel := strings.TrimSpace(readLine(r))
+	if sel == "0" || sel == "" {
+		return "", nil, false
+	}
+	n, err := strconv.Atoi(sel)
+	if err != nil || n < 1 || n > len(files) {
+		return "", nil, false
+	}
+	c, err := config.Load(files[n-1])
+	if err != nil {
+		printErrorBox(err.Error())
+		pause(r)
+		return "", nil, false
+	}
+	return files[n-1], c, true
+}
+
+func saveAndReloadTunnel(cfgPath string, cfg *config.Config) error {
+	if err := cfg.Save(cfgPath); err != nil {
+		return err
+	}
+	role := "server"
+	if cfg.Role == config.RoleKharej {
+		role = "client"
+	}
+	if cfgPath == DefaultConfigPath {
+		return InstallAndStartService(role)
+	}
+	name := strings.TrimSuffix(filepath.Base(cfgPath), ".json")
+	return InstallAndStartNamedService(name, role, cfgPath)
+}
+
+func manageTunnel(r *bufio.Reader) {
+	cfgPath, cfg, ok := pickTunnelConfig(r)
+	if !ok {
+		return
+	}
+	for {
+		if reloaded, err := config.Load(cfgPath); err == nil {
+			cfg = reloaded
+		} else {
 			return
 		}
 		clearScreen()
 		boxTop()
-		boxBand(fmt.Sprintf("  %s▸ MANAGE TUNNEL%s   %sTRANSPORTS • PORTS • RESET%s", cWhite+cBold, cReset, cSilver, cReset))
+		boxBand(fmt.Sprintf("  %s▸ MANAGE TUNNEL: %s%s   %s%s%s", cWhite+cBold, cfg.Name, cReset, cSilver, strings.ToUpper(string(cfg.Role)), cReset))
 		boxSep()
-		boxRow(fmt.Sprintf("  Role: %s%s%s  │  Mesh: %s%v%s  │  MTU: %s%d%s  │  Forwards: %s%d%s",
-			cRed+cBold, strings.ToUpper(string(cfg.Role)), cReset,
+		boxRow(fmt.Sprintf("  File: %s%s%s", cGray, filepath.Base(cfgPath), cReset))
+		boxRow(fmt.Sprintf("  Mesh: %s%v%s  │  MTU: %s%d%s  │  Forwards: %s%d%s",
 			cWhite, cfg.AutoMesh, cReset,
 			cWhite, cfg.MTU, cReset,
 			cWhite, len(cfg.Forwards), cReset))
 		boxSep()
-		menuItem("1", "Config Status", "Endpoints & port forwards")
+		menuItem("1", "Config Status", "All tunnels & live pings")
 		menuItem("2", "Manage Transports", "Toggle, port, prio, domain")
 		menuItem("3", "Manage Port Forwards", "Add, edit, or delete ports")
 		menuItem("4", "Edit Tunnel Settings", "Auto-Mesh, MTU, probe ms")
-		menuItem("5", "Delete Tunnel Config", "Remove config & reset node")
+		menuItem("5", "Delete Tunnel Config", "Remove config & service")
 		boxSep()
 		menuItemExit("0", "Back", "Return to main menu")
 		boxBot()
@@ -832,11 +925,11 @@ func manageTunnel(r *bufio.Reader) {
 			showStatus()
 			pause(r)
 		case "2":
-			manageTransports(r, cfg)
+			manageTransports(r, cfgPath, cfg)
 		case "3":
-			manageForwards(r, cfg)
+			manageForwards(r, cfgPath, cfg)
 		case "4":
-			editTunnelSettings(r, cfg)
+			editTunnelSettings(r, cfgPath, cfg)
 			pause(r)
 		case "5":
 			if deleteTunnelConfig(r) {
@@ -853,7 +946,7 @@ func manageTunnel(r *bufio.Reader) {
 	}
 }
 
-func manageTransports(r *bufio.Reader, cfg *config.Config) {
+func manageTransports(r *bufio.Reader, cfgPath string, cfg *config.Config) {
 	for {
 		clearScreen()
 		boxTop()
@@ -935,16 +1028,16 @@ func manageTransports(r *bufio.Reader, cfg *config.Config) {
 		default:
 			continue
 		}
-		if err := cfg.Save(DefaultConfigPath); err != nil {
+		if err := saveAndReloadTunnel(cfgPath, cfg); err != nil {
 			printErrorBox(err.Error())
 		} else {
-			fmt.Printf("  %s[✓] Transport updated & saved.%s\n", cRed+cBold, cReset)
+			fmt.Printf("  %s[✓] Transport updated & service reloaded.%s\n", cRed+cBold, cReset)
 		}
 		pause(r)
 	}
 }
 
-func manageForwards(r *bufio.Reader, cfg *config.Config) {
+func manageForwards(r *bufio.Reader, cfgPath string, cfg *config.Config) {
 	for {
 		clearScreen()
 		boxTop()
@@ -980,10 +1073,10 @@ func manageForwards(r *bufio.Reader, cfg *config.Config) {
 			}
 			added, _ := parseForwardPorts(raw)
 			cfg.Forwards = append(cfg.Forwards, added...)
-			if err := cfg.Save(DefaultConfigPath); err != nil {
+			if err := saveAndReloadTunnel(cfgPath, cfg); err != nil {
 				printErrorBox(err.Error())
 			} else {
-				fmt.Printf("  %s[✓] Added %d port forward(s) automatically (0.0.0.0 -> 127.0.0.1).%s\n", cRed+cBold, len(added), cReset)
+				fmt.Printf("  %s[✓] Added %d port forward(s) & reloaded service.%s\n", cRed+cBold, len(added), cReset)
 			}
 			pause(r)
 		case "E":
@@ -1009,10 +1102,10 @@ func manageForwards(r *bufio.Reader, cfg *config.Config) {
 			}
 			fw.Listen = "0.0.0.0:" + newPort
 			fw.Target = "127.0.0.1:" + newPort
-			if err := cfg.Save(DefaultConfigPath); err != nil {
+			if err := saveAndReloadTunnel(cfgPath, cfg); err != nil {
 				printErrorBox(err.Error())
 			} else {
-				fmt.Printf("  %s[✓] Port forward updated to %s -> %s.%s\n", cRed+cBold, fw.Listen, fw.Target, cReset)
+				fmt.Printf("  %s[✓] Port forward updated to %s -> %s & reloaded.%s\n", cRed+cBold, fw.Listen, fw.Target, cReset)
 			}
 			pause(r)
 		case "D":
@@ -1025,10 +1118,10 @@ func manageForwards(r *bufio.Reader, cfg *config.Config) {
 				continue
 			}
 			cfg.Forwards = append(cfg.Forwards[:idx-1], cfg.Forwards[idx:]...)
-			if err := cfg.Save(DefaultConfigPath); err != nil {
+			if err := saveAndReloadTunnel(cfgPath, cfg); err != nil {
 				printErrorBox(err.Error())
 			} else {
-				fmt.Printf("  %s[✓] Port forward deleted & saved.%s\n", cRed+cBold, cReset)
+				fmt.Printf("  %s[✓] Port forward deleted & reloaded.%s\n", cRed+cBold, cReset)
 			}
 			pause(r)
 		case "0", "":
@@ -1037,7 +1130,7 @@ func manageForwards(r *bufio.Reader, cfg *config.Config) {
 	}
 }
 
-func editTunnelSettings(r *bufio.Reader, cfg *config.Config) {
+func editTunnelSettings(r *bufio.Reader, cfgPath string, cfg *config.Config) {
 	boxTop()
 	boxBand(fmt.Sprintf("  %s▸ EDIT TUNNEL SETTINGS%s", cWhite+cBold, cReset))
 	boxSep()
@@ -1063,10 +1156,10 @@ func editTunnelSettings(r *bufio.Reader, cfg *config.Config) {
 	if v, err := strconv.Atoi(strings.TrimSpace(readLine(r))); err == nil && v >= 500 && v <= 10000 {
 		cfg.ProbeMS = v
 	}
-	if err := cfg.Save(DefaultConfigPath); err != nil {
+	if err := saveAndReloadTunnel(cfgPath, cfg); err != nil {
 		printErrorBox(err.Error())
 	} else {
-		fmt.Printf("\n  %s[✓] Tunnel settings saved (SafeMSS=%d).%s\n", cRed+cBold, mesh.SafeMSS(cfg.MTU), cReset)
+		fmt.Printf("\n  %s[✓] Tunnel settings saved & reloaded (SafeMSS=%d).%s\n", cRed+cBold, mesh.SafeMSS(cfg.MTU), cReset)
 	}
 }
 
