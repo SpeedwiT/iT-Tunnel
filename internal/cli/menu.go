@@ -520,6 +520,7 @@ func setupIran(r *bufio.Reader) error {
 		"ghostdns":   "DNS  Survival Query/TXT",
 		"icmppulse":  "ICMP Raw Echo (DPI-proof)",
 		"espraw":     "ESP  Raw ip4:50 (Fast★)",
+		"titanl3":    "4x L3 Bond ESP+AH+SCTP+ICMP",
 	}
 	for i, ep := range cfg.Endpoints {
 		badge := cGreen + cBold + "READY" + cReset
@@ -534,6 +535,13 @@ func setupIran(r *bufio.Reader) error {
 			if pc, e := net.ListenPacket("ip4:50", "0.0.0.0"); e == nil {
 				_ = pc.Close()
 				badge = cGreen + cBold + "ESP★ " + cReset
+			} else {
+				badge = cYellow + "UDP  " + cReset
+			}
+		} else if ep.Protocol == "titanl3" {
+			if pc, e := net.ListenPacket("ip4:50", "0.0.0.0"); e == nil {
+				_ = pc.Close()
+				badge = cGreen + cBold + "4xL3★" + cReset
 			} else {
 				badge = cYellow + "UDP  " + cReset
 			}
@@ -1218,6 +1226,7 @@ func PrintProtocols() {
 		"ghostdns":   "AES-256-GCM inside DNS Query / TXT packets",
 		"icmppulse":  "ICMP Echo pulse + auto UDP-encap fallback",
 		"espraw":     "Raw IPsec ESP (ip4:50) anti-drop survival tunnel",
+		"titanl3":    "4-channel bonded L3 (ESP+AH+SCTP+ICMP) anti-drop",
 	}
 
 	boxTop()

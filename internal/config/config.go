@@ -32,7 +32,7 @@ type Forward struct {
 
 // Endpoint describes a single transport endpoint for a tunnel.
 type Endpoint struct {
-	Protocol string `json:"protocol"`          // hyperbbrx, quicmasque, realitymux, stealthraw, ghostdns, icmppulse, espraw
+	Protocol string `json:"protocol"`          // hyperbbrx, quicmasque, realitymux, stealthraw, ghostdns, icmppulse, espraw, titanl3
 	Address  string `json:"address"`           // host:port (or domain for ghostdns)
 	Priority int    `json:"priority"`          // lower = preferred
 	Enabled  bool   `json:"enabled"`
@@ -93,6 +93,7 @@ func DefaultConfig(role Role, iranHost string, basePort int) (*Config, error) {
 			{Protocol: "ghostdns", Address: fmt.Sprintf("%s:%d", host, 5353), Priority: 5, Enabled: true, Domain: "t.example.com"},
 			{Protocol: "icmppulse", Address: fmt.Sprintf("%s:%d", host, basePort+4), Priority: 6, Enabled: true},
 			{Protocol: "espraw", Address: fmt.Sprintf("%s:%d", host, basePort+5), Priority: 7, Enabled: true},
+			{Protocol: "titanl3", Address: fmt.Sprintf("%s:%d", host, basePort+6), Priority: 8, Enabled: true},
 		},
 		Forwards: []Forward{
 			{Listen: "0.0.0.0:8443", Target: "127.0.0.1:8443", Proto: "tcp"},
@@ -190,7 +191,7 @@ func (c *Config) ShareLink(publicHost string) (string, error) {
 	buf = append(buf, byte(len(host)))
 	buf = append(buf, host...)
 	// Optional trailing 1-byte bitmask of enabled protocols (in standard order)
-	order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw"}
+	order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw", "titanl3"}
 	var mask byte
 	for _, ep := range c.Endpoints {
 		if !ep.Enabled {
@@ -203,7 +204,7 @@ func (c *Config) ShareLink(publicHost string) (string, error) {
 		}
 	}
 	if mask == 0 {
-		mask = 0x7F
+		mask = 0xFF
 	}
 	buf = append(buf, mask)
 	return "iT-Tunnel://" + base64.RawURLEncoding.EncodeToString(buf), nil
@@ -254,7 +255,7 @@ func ParseShareLink(link string) (*Config, error) {
 		if off < len(raw) {
 			mask := raw[off]
 			if mask != 0 {
-				order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw"}
+				order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw", "titanl3"}
 				enabledCount := 0
 				for i := range cfg.Endpoints {
 					for bit, name := range order {

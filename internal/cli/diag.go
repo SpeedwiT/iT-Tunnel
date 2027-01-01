@@ -55,7 +55,7 @@ func RunDiagnosticsMenu(r *bufio.Reader, cfgPath string) {
 		boxRow(fmt.Sprintf("  Config status : %s", cfgBadge))
 		boxSep()
 		menuItem("1", "Probe Remote Server", "Ping & TCP test any IP")
-		menuItem("2", "Test Active Tunnel", "All 7 protocols & DL Mbps")
+		menuItem("2", "Test Active Tunnel", "All 8 protocols & DL Mbps")
 		menuItem("3", "Pre-Flight Check", "Ports, DNS & internet")
 		boxSep()
 		menuItemExit("0", "Back", "Return to main menu")
@@ -272,6 +272,14 @@ func runRemoteProbeInteractive(r *bufio.Reader) {
 			} else {
 				detail = "needs root (UDP fallback)"
 			}
+		case "titanl3":
+			if pc, e := net.ListenPacket("ip4:50", "0.0.0.0"); e == nil {
+				_ = pc.Close()
+				status = cWhite + cBold + "4xL3★" + cReset
+				detail = "ESP+AH+SCTP+ICMP bonded"
+			} else {
+				detail = "needs root (UDP fallback)"
+			}
 		}
 		boxRow(fmt.Sprintf("  %s%d.%s %-11s [%s]  %s%s%s", cRed+cBold, i+1, cReset, sp.DisplayName, status, cGray, detail, cReset))
 	}
@@ -318,6 +326,7 @@ func runPreflightCheck() {
 		{"ghostdns", "udp", 5353},
 		{"icmppulse", "udp", 7004},
 		{"espraw", "udp", 7005},
+		{"titanl3", "udp", 7006},
 	}
 	for _, pt := range ports {
 		addr := fmt.Sprintf("0.0.0.0:%d", pt.port)
@@ -513,11 +522,11 @@ func probeLocalListener(ep config.Endpoint, sp protocol.Spec) diagResult {
 	}
 	target := "127.0.0.1:" + port
 	network := "tcp"
-	if sp.Transport == "udp" || sp.Transport == "dns" || sp.Transport == "icmp" || sp.Transport == "esp" {
+	if sp.Transport == "udp" || sp.Transport == "dns" || sp.Transport == "icmp" || sp.Transport == "esp" || sp.Transport == "titan" {
 		network = "udp"
 	}
 	listening := false
-	if sp.Transport == "esp" || sp.Transport == "icmp" {
+	if sp.Transport == "esp" || sp.Transport == "icmp" || sp.Transport == "titan" {
 		if data, rerr := os.ReadFile(proxy.LiveStatePath); rerr == nil {
 			var st proxy.LiveState
 			if json.Unmarshal(data, &st) == nil && st.Running && time.Now().Unix()-st.UpdatedAt <= 12 {
