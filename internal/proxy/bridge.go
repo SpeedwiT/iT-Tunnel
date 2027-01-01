@@ -349,12 +349,14 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, ep config.Endp
 		}
 		up.lastSeen.Store(time.Now().Unix())
 		s.mu.Lock()
-		// Keep only the newest uplink per (protocol, peerIP) so restarted clients never stall behind a dead session.
+		// Evict only truly stale sessions (>6s silent) on the same (protocol, peerIP)
+		// so a short-lived `ittunnel test` never kills an active daemon uplink.
 		peerIP := extractIP(conn.RemoteAddr())
+		nowSec := time.Now().Unix()
 		var evicted []*uplink
 		kept := s.uplinks[:0]
 		for _, old := range s.uplinks {
-			if old.name == name && extractIP(old.conn.RemoteAddr()) == peerIP && peerIP != "127.0.0.1" && peerIP != "::1" {
+			if old.name == name && extractIP(old.conn.RemoteAddr()) == peerIP && peerIP != "127.0.0.1" && peerIP != "::1" && nowSec-old.lastSeen.Load() > 6 {
 				evicted = append(evicted, old)
 				continue
 			}

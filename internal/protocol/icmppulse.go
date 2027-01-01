@@ -225,6 +225,13 @@ func (l *pulseListener) readLoop() {
 		}
 		l.mu.Lock()
 		c, ok := l.sessions[key]
+		if ok {
+			select {
+			case <-c.closed:
+				ok = false
+			default:
+			}
+		}
 		if !ok {
 			c = &pulseConn{
 				pc:     l.pc,

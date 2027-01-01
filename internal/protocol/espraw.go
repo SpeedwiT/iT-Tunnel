@@ -197,6 +197,13 @@ func (l *espListener) readLoop() {
 		}
 		l.mu.Lock()
 		c, ok := l.sessions[key]
+		if ok {
+			select {
+			case <-c.closed:
+				ok = false
+			default:
+			}
+		}
 		if !ok {
 			c = &espConn{
 				pc:     l.pc,

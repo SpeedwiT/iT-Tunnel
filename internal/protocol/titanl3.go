@@ -299,6 +299,13 @@ func (l *titanListener) readLoop(sock titanSocket) {
 		}
 		l.mu.Lock()
 		c, ok := l.sessions[sid]
+		if ok {
+			select {
+			case <-c.closed:
+				ok = false
+			default:
+			}
+		}
 		if !ok {
 			c = &titanConn{
 				socks:  l.socks,
