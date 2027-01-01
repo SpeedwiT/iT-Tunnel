@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,9 +17,11 @@ import (
 	"github.com/SpeedwiT/iT-Tunnel/internal/mesh"
 )
 
-// ICMPPulse carries AES-256-GCM encrypted tunnel frames inside ICMP-style pulse packets.
-// It uses a magic 4-byte pulse header ("iTP1") so it works both in privileged raw-ICMP
-// deployments and seamlessly over UDP encapsulation when unprivileged (or behind NAT/loopback).
+// ICMPPulse carries AES-256-GCM encrypted tunnel frames inside TRUE raw ICMP Echo
+// packets (ip4:icmp) when running as root, with automatic UDP-encap fallback for
+// unprivileged environments (such as unit tests).
+//
+// Magic header "iTP1" lets the tunnel coexist cleanly with normal system `ping` traffic.
 type ICMPPulse struct{}
 
 func init() { register(ICMPPulse{}) }
@@ -30,10 +34,52 @@ func (ICMPPulse) Spec() Spec {
 		DisplayName: "ICMP-Pulse",
 		Tier:        mesh.TierSurvival,
 		Transport:   "icmp",
-		Summary:     "AES-256-GCM survival pulse tunnel (ICMP Echo framing with UDP-encap fallback)",
-		SummaryFA:   "تانل بقا (Survival) بر پایه پالس ICMP Echo با Fallback خودکار UDP برای شرایط اضطراری",
+		Summary:     "Raw ICMP Echo (ip4:icmp) + AES-256-GCM survival tunnel (auto UDP fallback)",
+		SummaryFA:   "تانل واقعی Raw ICMP Echo با رمزنگاری AES-256-GCM و عبور از فیلترینگ TCP/UDP",
+		LowLatency:  true,
 		Survival:    true,
 	}
+}
+
+func listenPulsePacket(addr string) (net.PacketConn, bool, error) {
+	// Prefer true raw ICMP when running with root/CAP_NET_RAW on Linux.
+	if pc, err := net.ListenPacket("ip4:icmp", "0.0.0.0"); err == nil {
+		_ = setIPv4SocketBuffers(pc)
+		return pc, true, nil
+	}
+	pc, err := net.ListenPacket("udp", addr)
+	return pc, false, err
+}
+
+func dialPulsePacket(addr string) (net.PacketConn, net.Addr, bool, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" || host == "0.0.0.0" {
+		host = "127.0.0.1"
+	}
+	if ipAddr, rerr := net.ResolveIPAddr("ip4", host); rerr == nil && ipAddr.IP != nil {
+		if pc, derr := net.ListenPacket("ip4:icmp", "0.0.0.0"); derr == nil {
+			_ = setIPv4SocketBuffers(pc)
+			return pc, ipAddr, true, nil
+		}
+	}
+	uaddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	conn, err := net.DialUDP("udp", nil, uaddr)
+	return conn, uaddr, false, err
+}
+
+func setIPv4SocketBuffers(pc net.PacketConn) error {
+	if ic, ok := pc.(*net.IPConn); ok {
+		_ = ic.SetReadBuffer(4 << 20)
+		_ = ic.SetWriteBuffer(4 << 20)
+	}
+	return nil
 }
 
 func (ICMPPulse) Listen(ctx context.Context, ep config.Endpoint, cfg *config.Config) (net.Listener, error) {
@@ -41,14 +87,15 @@ func (ICMPPulse) Listen(ctx context.Context, ep config.Endpoint, cfg *config.Con
 	if err != nil {
 		return nil, err
 	}
-	pc, err := net.ListenPacket("udp", ep.Address)
+	pc, isRaw, err := listenPulsePacket(ep.Address)
 	if err != nil {
 		return nil, err
 	}
 	l := &pulseListener{
 		pc:       pc,
+		isRaw:    isRaw,
 		box:      box,
-		acceptCh: make(chan net.Conn, 32),
+		acceptCh: make(chan net.Conn, 64),
 		sessions: make(map[string]*pulseConn),
 		closeCh:  make(chan struct{}),
 	}
@@ -68,22 +115,25 @@ func (ICMPPulse) Dial(ctx context.Context, ep config.Endpoint, cfg *config.Confi
 	if err != nil {
 		return nil, err
 	}
-	addr, err := net.ResolveUDPAddr("udp", ep.Address)
+	pc, remote, isRaw, err := dialPulsePacket(ep.Address)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := net.DialUDP("udp", nil, addr)
-	if err != nil {
-		return nil, err
+	// Unique session ID per dialer instance so parallel connections stay isolated.
+	sid := uint16(time.Now().UnixNano() & 0xFFFF)
+	if sid == 0 {
+		sid = 0x1717
 	}
 	c := &pulseConn{
-		pc:     conn,
-		remote: addr,
+		pc:     pc,
+		remote: remote,
+		isRaw:  isRaw,
 		box:    box,
-		inCh:   make(chan []byte, 256),
+		inCh:   make(chan []byte, 4096),
 		ownsPC: true,
 		closed: make(chan struct{}),
 	}
+	c.lastID.Store(uint32(sid))
 	go c.clientReadLoop()
 	go func() {
 		<-ctx.Done()
@@ -101,22 +151,21 @@ func buildPulsePacket(icmpType byte, id, seq uint16, sealed []byte) []byte {
 	binary.BigEndian.PutUint16(pkt[6:8], seq)
 	copy(pkt[8:12], pulseMagic[:])
 	copy(pkt[12:], sealed)
-	// RFC 1071 Internet checksum
-	csum := icmpChecksum(pkt)
-	binary.BigEndian.PutUint16(pkt[2:4], csum)
+	binary.BigEndian.PutUint16(pkt[2:4], icmpChecksum(pkt))
 	return pkt
 }
 
-func parsePulsePacket(pkt []byte) (id, seq uint16, sealed []byte, err error) {
+func parsePulsePacket(pkt []byte) (icmpType byte, id, seq uint16, sealed []byte, err error) {
 	if len(pkt) < 12 {
-		return 0, 0, nil, errors.New("short pulse packet")
+		return 0, 0, 0, nil, errors.New("short pulse packet")
 	}
 	if pkt[8] != pulseMagic[0] || pkt[9] != pulseMagic[1] || pkt[10] != pulseMagic[2] || pkt[11] != pulseMagic[3] {
-		return 0, 0, nil, errors.New("invalid pulse magic")
+		return 0, 0, 0, nil, errors.New("invalid pulse magic")
 	}
+	icmpType = pkt[0]
 	id = binary.BigEndian.Uint16(pkt[4:6])
 	seq = binary.BigEndian.Uint16(pkt[6:8])
-	return id, seq, pkt[12:], nil
+	return icmpType, id, seq, pkt[12:], nil
 }
 
 func icmpChecksum(data []byte) uint16 {
@@ -135,6 +184,7 @@ func icmpChecksum(data []byte) uint16 {
 
 type pulseListener struct {
 	pc       net.PacketConn
+	isRaw    bool
 	box      *crypto.Box
 	acceptCh chan net.Conn
 	mu       sync.Mutex
@@ -148,11 +198,18 @@ func (l *pulseListener) readLoop() {
 	for {
 		n, addr, err := l.pc.ReadFrom(buf)
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
 			_ = l.Close()
 			return
 		}
-		id, seq, sealed, err := parsePulsePacket(buf[:n])
+		icmpType, id, seq, sealed, err := parsePulsePacket(buf[:n])
 		if err != nil {
+			continue
+		}
+		// On raw ICMP, only accept Echo Requests (type 8) from clients.
+		if l.isRaw && icmpType != 8 {
 			continue
 		}
 		plain, rseq, err := l.box.OpenRaw(sealed)
@@ -160,14 +217,18 @@ func (l *pulseListener) readLoop() {
 			continue
 		}
 		key := addr.String()
+		if l.isRaw {
+			key = key + ":" + string([]byte{byte(id >> 8), byte(id)})
+		}
 		l.mu.Lock()
 		c, ok := l.sessions[key]
 		if !ok {
 			c = &pulseConn{
 				pc:     l.pc,
 				remote: addr,
+				isRaw:  l.isRaw,
 				box:    l.box,
-				inCh:   make(chan []byte, 256),
+				inCh:   make(chan []byte, 4096),
 				closed: make(chan struct{}),
 			}
 			l.sessions[key] = c
@@ -209,8 +270,10 @@ func (l *pulseListener) Addr() net.Addr { return l.pc.LocalAddr() }
 type pulseConn struct {
 	pc      net.PacketConn
 	remote  net.Addr
+	isRaw   bool
 	box     *crypto.Box
 	replay  crypto.ReplayGuard
+	readDL  atomic.Int64 // unix nanos; 0 = no deadline
 	inCh    chan []byte
 	pending []byte
 	ownsPC  bool
@@ -223,14 +286,36 @@ type pulseConn struct {
 func (c *pulseConn) clientReadLoop() {
 	buf := make([]byte, 2048)
 	for {
-		n, err := c.pc.(*net.UDPConn).Read(buf)
+		var n int
+		var err error
+		if c.isRaw {
+			var src net.Addr
+			n, src, err = c.pc.ReadFrom(buf)
+			if err == nil && c.remote != nil && src != nil {
+				rs := c.remote.String()
+				if rs != "0.0.0.0" && rs != "" && src.String() != rs {
+					continue
+				}
+			}
+		} else {
+			n, err = c.pc.(*net.UDPConn).Read(buf)
+		}
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
 			_ = c.Close()
 			return
 		}
-		_, _, sealed, err := parsePulsePacket(buf[:n])
+		icmpType, id, _, sealed, err := parsePulsePacket(buf[:n])
 		if err != nil {
 			continue
+		}
+		if c.isRaw {
+			// Only accept Echo Replies (type 0) matching our session ID.
+			if icmpType != 0 || uint32(id) != c.lastID.Load() {
+				continue
+			}
 		}
 		plain, err := c.box.Open(sealed)
 		if err != nil {
@@ -261,6 +346,17 @@ func (c *pulseConn) Read(p []byte) (int, error) {
 		c.pending = c.pending[n:]
 		return n, nil
 	}
+	var timerCh <-chan time.Time
+	var timer *time.Timer
+	if dl := c.readDL.Load(); dl > 0 {
+		d := time.Until(time.Unix(0, dl))
+		if d <= 0 {
+			return 0, os.ErrDeadlineExceeded
+		}
+		timer = time.NewTimer(d)
+		defer timer.Stop()
+		timerCh = timer.C
+	}
 	select {
 	case data := <-c.inCh:
 		n := copy(p, data)
@@ -268,6 +364,8 @@ func (c *pulseConn) Read(p []byte) (int, error) {
 			c.pending = data[n:]
 		}
 		return n, nil
+	case <-timerCh:
+		return 0, os.ErrDeadlineExceeded
 	case <-c.closed:
 		return 0, io.EOF
 	}
@@ -277,7 +375,7 @@ func (c *pulseConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	const chunk = 1000
+	const chunk = 1050
 	total := 0
 	for len(p) > 0 {
 		n := chunk
@@ -286,13 +384,19 @@ func (c *pulseConn) Write(p []byte) (int, error) {
 		}
 		sealed := c.box.Seal(p[:n])
 		seq := uint16(c.seq.Add(1))
+		id := uint16(c.lastID.Load())
 		if c.ownsPC {
-			pkt := buildPulsePacket(8, 0x1717, seq, sealed) // Echo Request
-			if _, err := c.pc.(*net.UDPConn).Write(pkt); err != nil {
-				return total, err
+			pkt := buildPulsePacket(8, id, seq, sealed) // Echo Request
+			if c.isRaw {
+				if _, err := c.pc.WriteTo(pkt, c.remote); err != nil {
+					return total, err
+				}
+			} else {
+				if _, err := c.pc.(*net.UDPConn).Write(pkt); err != nil {
+					return total, err
+				}
 			}
 		} else {
-			id := uint16(c.lastID.Load())
 			pkt := buildPulsePacket(0, id, seq, sealed) // Echo Reply
 			if _, err := c.pc.WriteTo(pkt, c.remote); err != nil {
 				return total, err
@@ -315,8 +419,18 @@ func (c *pulseConn) Close() error {
 	return err
 }
 
-func (c *pulseConn) LocalAddr() net.Addr                { return c.pc.LocalAddr() }
-func (c *pulseConn) RemoteAddr() net.Addr               { return c.remote }
-func (c *pulseConn) SetDeadline(t time.Time) error      { return c.pc.SetDeadline(t) }
-func (c *pulseConn) SetReadDeadline(t time.Time) error  { return c.pc.SetReadDeadline(t) }
+func (c *pulseConn) LocalAddr() net.Addr  { return c.pc.LocalAddr() }
+func (c *pulseConn) RemoteAddr() net.Addr { return c.remote }
+func (c *pulseConn) SetDeadline(t time.Time) error {
+	_ = c.SetReadDeadline(t)
+	return c.SetWriteDeadline(t)
+}
+func (c *pulseConn) SetReadDeadline(t time.Time) error {
+	if t.IsZero() {
+		c.readDL.Store(0)
+	} else {
+		c.readDL.Store(t.UnixNano())
+	}
+	return nil
+}
 func (c *pulseConn) SetWriteDeadline(t time.Time) error { return c.pc.SetWriteDeadline(t) }

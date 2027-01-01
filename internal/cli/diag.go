@@ -611,7 +611,7 @@ func probeRemoteEndpoint(ep config.Endpoint, cfg *config.Config, tr protocol.Tra
 	totalTarget := 10 * 1024 * 1024 // 10 MB target
 	maxTestDur := 8 * time.Second
 	waveSize := 64
-	if tr.Spec().Survival {
+	if tr.Spec().Name == "ghostdns" {
 		chunkSize = 180
 		totalTarget = 32 * 1024
 		maxTestDur = 5 * time.Second
