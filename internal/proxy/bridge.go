@@ -496,7 +496,6 @@ func (c *Client) maintainEndpoint(ctx context.Context, tr protocol.Transport, ep
 		if ctx.Err() != nil {
 			return
 		}
-		start := time.Now()
 		conn, err := tr.Dial(ctx, ep, c.cfg)
 		if err != nil {
 			c.mesh.RecordProbeFailure(name)
@@ -511,13 +510,9 @@ func (c *Client) maintainEndpoint(ctx context.Context, tr protocol.Transport, ep
 			continue
 		}
 		backoff = time.Second
-		c.mesh.RecordProbeSuccess(name, time.Since(start))
-		c.logger.Printf("[connected] %-12s %s", tr.Spec().DisplayName, ep.Address)
-		rtt, proto := bestLinkInfo(c.mesh)
-		writeLiveState(c.cfg.Name, string(c.cfg.Role), true, int(c.connected.Add(1)), rtt, 0, proto, "")
+		// Only mark connected after a real frame (e.g. TypeProbeAck) arrives from Iran.
+		c.logger.Printf("[dialed] %-12s %s (waiting peer echo)", tr.Spec().DisplayName, ep.Address)
 		c.serveConn(ctx, name, conn)
-		rtt, proto = bestLinkInfo(c.mesh)
-		writeLiveState(c.cfg.Name, string(c.cfg.Role), true, int(c.connected.Add(-1)), rtt, 0, proto, "")
 		c.mesh.RecordProbeFailure(name)
 	}
 }
@@ -529,7 +524,21 @@ func (c *Client) serveConn(ctx context.Context, name string, conn net.Conn) {
 		streams: make(map[uint32]net.Conn),
 		closed:  make(chan struct{}),
 	}
-	defer up.close()
+	var verified atomic.Bool
+	defer func() {
+		up.close()
+		if verified.Load() {
+			rtt, proto := bestLinkInfo(c.mesh)
+			writeLiveState(c.cfg.Name, string(c.cfg.Role), true, int(c.connected.Add(-1)), rtt, 0, proto, "")
+		}
+	}()
+
+	// Send an immediate initial probe right on connect so status flips to ACTIVE within ~40ms.
+	go func() {
+		var ts [8]byte
+		binary.BigEndian.PutUint64(ts[:], uint64(time.Now().UnixNano()))
+		_ = up.send(frame.Frame{Type: frame.TypeProbe, Seq: 0, Payload: ts[:]})
+	}()
 
 	// Lightweight keepalive + RTT probe loop
 	probeEvery := time.Duration(c.cfg.ProbeMS) * time.Millisecond
@@ -565,6 +574,11 @@ func (c *Client) serveConn(ctx context.Context, name string, conn net.Conn) {
 			if len(f.Payload) == 8 {
 				sent := time.Unix(0, int64(binary.BigEndian.Uint64(f.Payload)))
 				c.mesh.RecordProbeSuccess(name, time.Since(sent))
+			}
+			if verified.CompareAndSwap(false, true) {
+				c.logger.Printf("[connected] %s (verified peer echo)", name)
+				rtt, proto := bestLinkInfo(c.mesh)
+				writeLiveState(c.cfg.Name, string(c.cfg.Role), true, int(c.connected.Add(1)), rtt, 0, proto, "")
 			}
 		case frame.TypeOpen:
 			target := string(f.Payload)
