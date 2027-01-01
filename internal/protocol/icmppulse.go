@@ -26,7 +26,10 @@ type ICMPPulse struct{}
 
 func init() { register(ICMPPulse{}) }
 
-var pulseMagic = [4]byte{'i', 'T', 'P', '1'}
+var (
+	pulseMagicReq = [4]byte{'i', 'T', 'Q', '1'} // client -> server (ignores Linux kernel auto-echo!)
+	pulseMagicRep = [4]byte{'i', 'T', 'A', '1'} // server -> client (only real server emits this!)
+)
 
 func (ICMPPulse) Spec() Spec {
 	return Spec{
@@ -142,24 +145,24 @@ func (ICMPPulse) Dial(ctx context.Context, ep config.Endpoint, cfg *config.Confi
 	return c, nil
 }
 
-// buildPulsePacket formats: [ICMP type 1][code 1][checksum 2][id 2][seq 2]["iTP1" 4][sealed payload]
-func buildPulsePacket(icmpType byte, id, seq uint16, sealed []byte) []byte {
+// buildPulsePacket formats: [ICMP type 1][code 1][checksum 2][id 2][seq 2][magic 4][sealed payload]
+func buildPulsePacket(icmpType byte, magic [4]byte, id, seq uint16, sealed []byte) []byte {
 	pkt := make([]byte, 12+len(sealed))
 	pkt[0] = icmpType // 8 = Echo Request, 0 = Echo Reply
 	pkt[1] = 0
 	binary.BigEndian.PutUint16(pkt[4:6], id)
 	binary.BigEndian.PutUint16(pkt[6:8], seq)
-	copy(pkt[8:12], pulseMagic[:])
+	copy(pkt[8:12], magic[:])
 	copy(pkt[12:], sealed)
 	binary.BigEndian.PutUint16(pkt[2:4], icmpChecksum(pkt))
 	return pkt
 }
 
-func parsePulsePacket(pkt []byte) (icmpType byte, id, seq uint16, sealed []byte, err error) {
+func parsePulsePacket(pkt []byte, wantMagic [4]byte) (icmpType byte, id, seq uint16, sealed []byte, err error) {
 	if len(pkt) < 12 {
 		return 0, 0, 0, nil, errors.New("short pulse packet")
 	}
-	if pkt[8] != pulseMagic[0] || pkt[9] != pulseMagic[1] || pkt[10] != pulseMagic[2] || pkt[11] != pulseMagic[3] {
+	if pkt[8] != wantMagic[0] || pkt[9] != wantMagic[1] || pkt[10] != wantMagic[2] || pkt[11] != wantMagic[3] {
 		return 0, 0, 0, nil, errors.New("invalid pulse magic")
 	}
 	icmpType = pkt[0]
@@ -204,7 +207,7 @@ func (l *pulseListener) readLoop() {
 			_ = l.Close()
 			return
 		}
-		icmpType, id, seq, sealed, err := parsePulsePacket(buf[:n])
+		icmpType, id, seq, sealed, err := parsePulsePacket(buf[:n], pulseMagicReq)
 		if err != nil {
 			continue
 		}
@@ -307,7 +310,7 @@ func (c *pulseConn) clientReadLoop() {
 			_ = c.Close()
 			return
 		}
-		icmpType, id, _, sealed, err := parsePulsePacket(buf[:n])
+		icmpType, id, _, sealed, err := parsePulsePacket(buf[:n], pulseMagicRep)
 		if err != nil {
 			continue
 		}
@@ -386,7 +389,7 @@ func (c *pulseConn) Write(p []byte) (int, error) {
 		seq := uint16(c.seq.Add(1))
 		id := uint16(c.lastID.Load())
 		if c.ownsPC {
-			pkt := buildPulsePacket(8, id, seq, sealed) // Echo Request
+			pkt := buildPulsePacket(8, pulseMagicReq, id, seq, sealed) // Echo Request (iTQ1)
 			if c.isRaw {
 				if _, err := c.pc.WriteTo(pkt, c.remote); err != nil {
 					return total, err
@@ -397,7 +400,7 @@ func (c *pulseConn) Write(p []byte) (int, error) {
 				}
 			}
 		} else {
-			pkt := buildPulsePacket(0, id, seq, sealed) // Echo Reply
+			pkt := buildPulsePacket(0, pulseMagicRep, id, seq, sealed) // Echo Reply (iTA1)
 			if _, err := c.pc.WriteTo(pkt, c.remote); err != nil {
 				return total, err
 			}

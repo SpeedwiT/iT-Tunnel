@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -506,21 +507,36 @@ func setupIran(r *bufio.Reader) error {
 	cfg.Name = tName
 	cfg.Forwards = forwards
 
-	// Single-protocol selector (strictly 1 protocol per tunnel)
+	// Single-protocol selector with smart live readiness badges
 	fmt.Println()
 	boxTop()
-	boxBand(fmt.Sprintf("  %s▸ SELECT PROTOCOL%s   %sCHOOSE ONE TRANSPORT%s", cWhite+cBold, cReset, cSilver, cReset))
+	boxBand(fmt.Sprintf("  %s▸ SELECT PROTOCOL%s   %sLIVE READINESS CHECK%s", cWhite+cBold, cReset, cSilver, cReset))
 	boxSep()
 	protoHint := map[string]string{
-		"hyperbbrx":  "UDP  Performance + Adaptive FEC",
-		"quicmasque": "UDP  Performance + 0-RTT Roam",
+		"hyperbbrx":  "UDP  Perf + Adaptive FEC",
+		"quicmasque": "UDP  Perf + 0-RTT Roam",
 		"realitymux": "TCP  Stealth TLS 1.3",
 		"stealthraw": "TCP  Stealth TCP_NODELAY",
-		"ghostdns":   "DNS  Survival Query / TXT",
-		"icmppulse":  "ICMP Survival Echo / UDP",
+		"ghostdns":   "DNS  Survival Query/TXT",
+		"icmppulse":  "ICMP Raw Echo (DPI-proof)",
 	}
 	for i, ep := range cfg.Endpoints {
-		boxRow(fmt.Sprintf("  %s[%d]%s %s%-12s%s %s%s%s", cRed+cBold, i+1, cReset, cWhite+cBold, protoDisplayName(ep.Protocol), cReset, cGray, protoHint[ep.Protocol], cReset))
+		badge := cGreen + cBold + "READY" + cReset
+		if ep.Protocol == "icmppulse" {
+			if pc, e := net.ListenPacket("ip4:icmp", "0.0.0.0"); e == nil {
+				_ = pc.Close()
+				badge = cGreen + cBold + "RAW★ " + cReset
+			} else {
+				badge = cYellow + "UDP  " + cReset
+			}
+		} else if idx := strings.LastIndex(ep.Address, ":"); idx != -1 {
+			if p, pe := strconv.Atoi(ep.Address[idx+1:]); pe == nil {
+				if _, busy := isPortInUseByOtherTunnel(p); busy {
+					badge = cRed + "BUSY " + cReset
+				}
+			}
+		}
+		boxRow(fmt.Sprintf("  %s[%d]%s %s%-12s%s [%s] %s%s%s", cRed+cBold, i+1, cReset, cWhite+cBold, protoDisplayName(ep.Protocol), cReset, badge, cGray, protoHint[ep.Protocol], cReset))
 	}
 	boxBot()
 
