@@ -48,6 +48,8 @@ func main() {
 		runTest(os.Args[2:])
 	case "update":
 		runUpdate(os.Args[2:])
+	case "doctor":
+		runDoctor(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println("iT Tunnel", Version)
 	case "help", "-h", "--help":
@@ -170,6 +172,13 @@ func runUpdate(args []string) {
 	}
 }
 
+func runDoctor(args []string) {
+	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	fix := fs.Bool("fix", false, "auto-apply BBR/sysctl tuning and restart stopped services")
+	_ = fs.Parse(args)
+	cli.RunDoctor(*fix)
+}
+
 func printUsage() {
 	fmt.Println(`iT Tunnel — Smart Low-Ping Tunnel for Unstable / IXP Networks
 
@@ -177,11 +186,12 @@ Usage:
   ittunnel menu                         Interactive Red & Black wizard
   ittunnel server -c config.json        Run Iran entry server
   ittunnel client -c config.json        Run Kharej Auto-Mesh client
-  ittunnel protocols                    List all 6 engineered protocols
+  ittunnel protocols                    List all 4 verified L3 protocols
   ittunnel test [-c config.json]        Test ping, jitter, loss & download
+  ittunnel doctor [--fix]               Audit raw sockets, BBR tuning & services
   ittunnel update [-y]                  Update binary directly from GitHub
-  ittunnel link generate -host IP [-c]  Print ittunnel:// share link
-  ittunnel link parse <ittunnel://...>  Inspect a share link
+  ittunnel link generate -host IP [-c]  Print iT-Tunnel:// share link
+  ittunnel link parse <iT-Tunnel://...> Inspect a share link
   ittunnel bench                        Run FEC & Auto-Mesh self-benchmark
   ittunnel version                      Show version`)
 }

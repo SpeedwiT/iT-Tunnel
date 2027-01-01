@@ -57,11 +57,12 @@ func RunDiagnosticsMenu(r *bufio.Reader, cfgPath string) {
 		menuItem("1", "Probe Remote Server", "Ping & TCP test any IP")
 		menuItem("2", "Test Active Tunnel", "All 4 protocols & DL Mbps")
 		menuItem("3", "Pre-Flight Check", "Ports, DNS & internet")
+		menuItem("4", "System Doctor (Fix)", "Raw L3, BBR & services")
 		boxSep()
 		menuItemExit("0", "Back", "Return to main menu")
 		boxBot()
 
-		fmt.Printf("\n  %s▸%s %sSelect test%s %s[0-3]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
+		fmt.Printf("\n  %s▸%s %sSelect test%s %s[0-4]%s %s›%s ", cRed+cBold, cReset, cWhite, cReset, cGray, cReset, cRed, cReset)
 		ch := strings.TrimSpace(readLine(r))
 		fmt.Println()
 
@@ -77,10 +78,13 @@ func RunDiagnosticsMenu(r *bufio.Reader, cfgPath string) {
 		case "3":
 			runPreflightCheck()
 			pause(r)
+		case "4":
+			RunDoctor(true)
+			pause(r)
 		case "0", "":
 			return
 		default:
-			fmt.Printf("  %s[!] Invalid option — enter 0-3.%s\n", cRed, cReset)
+			fmt.Printf("  %s[!] Invalid option — enter 0-4.%s\n", cRed, cReset)
 			time.Sleep(600 * time.Millisecond)
 		}
 	}
