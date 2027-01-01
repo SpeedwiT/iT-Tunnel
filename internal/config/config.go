@@ -94,6 +94,7 @@ func DefaultConfig(role Role, iranHost string, basePort int) (*Config, error) {
 			{Protocol: "icmppulse", Address: fmt.Sprintf("%s:%d", host, basePort+4), Priority: 6, Enabled: true},
 			{Protocol: "espraw", Address: fmt.Sprintf("%s:%d", host, basePort+5), Priority: 7, Enabled: true},
 			{Protocol: "titanl3", Address: fmt.Sprintf("%s:%d", host, basePort+6), Priority: 8, Enabled: true},
+			{Protocol: "emergencycore", Address: fmt.Sprintf("%s:%d", host, basePort+7), Priority: 9, Enabled: true},
 		},
 		Forwards: []Forward{
 			{Listen: "0.0.0.0:8443", Target: "127.0.0.1:8443", Proto: "tcp"},
@@ -190,9 +191,9 @@ func (c *Config) ShareLink(publicHost string) (string, error) {
 	buf = append(buf, pskBytes...)
 	buf = append(buf, byte(len(host)))
 	buf = append(buf, host...)
-	// Optional trailing 1-byte bitmask of enabled protocols (in standard order)
-	order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw", "titanl3"}
-	var mask byte
+	// Optional trailing 2-byte bitmask of enabled protocols (supports up to 16 protocols)
+	order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw", "titanl3", "emergencycore"}
+	var mask uint16
 	for _, ep := range c.Endpoints {
 		if !ep.Enabled {
 			continue
@@ -204,9 +205,11 @@ func (c *Config) ShareLink(publicHost string) (string, error) {
 		}
 	}
 	if mask == 0 {
-		mask = 0xFF
+		mask = 0x1FF
 	}
-	buf = append(buf, mask)
+	var mb [2]byte
+	binary.BigEndian.PutUint16(mb[:], mask)
+	buf = append(buf, mb[:]...)
 	return "iT-Tunnel://" + base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
@@ -251,11 +254,16 @@ func ParseShareLink(link string) (*Config, error) {
 			return nil, err
 		}
 		cfg.PSK = pskHex
-		// Apply optional trailing 1-byte enabled-protocol bitmask
+		// Apply optional trailing 1-byte (legacy) or 2-byte enabled-protocol bitmask
 		if off < len(raw) {
-			mask := raw[off]
+			order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw", "titanl3", "emergencycore"}
+			var mask uint16
+			if len(raw)-off >= 2 {
+				mask = binary.BigEndian.Uint16(raw[off : off+2])
+			} else {
+				mask = uint16(raw[off])
+			}
 			if mask != 0 {
-				order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw", "titanl3"}
 				enabledCount := 0
 				for i := range cfg.Endpoints {
 					for bit, name := range order {

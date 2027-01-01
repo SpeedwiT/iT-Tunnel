@@ -118,8 +118,8 @@ func TestConfigShareLinkRoundTrip(t *testing.T) {
 	if parsed.Role != config.RoleKharej {
 		t.Fatalf("expected role kharej, got %s", parsed.Role)
 	}
-	if len(parsed.Endpoints) != 8 {
-		t.Fatalf("expected 8 endpoints, got %d", len(parsed.Endpoints))
+	if len(parsed.Endpoints) != 9 {
+		t.Fatalf("expected 9 endpoints, got %d", len(parsed.Endpoints))
 	}
 	if parsed.Endpoints[0].Address != "203.0.113.10:7000" {
 		t.Fatalf("expected host replaced, got %s", parsed.Endpoints[0].Address)
@@ -128,8 +128,8 @@ func TestConfigShareLinkRoundTrip(t *testing.T) {
 
 func TestAllProtocolsLoopback(t *testing.T) {
 	all := protocol.All()
-	if len(all) != 8 {
-		t.Fatalf("expected 8 registered protocols, got %d", len(all))
+	if len(all) != 9 {
+		t.Fatalf("expected 9 registered protocols, got %d", len(all))
 	}
 
 	for _, sp := range all {
