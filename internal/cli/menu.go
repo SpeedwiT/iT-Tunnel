@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -372,9 +374,6 @@ func protoDisplayName(name string) string {
 
 func nextTunnelName() string {
 	existing := listTunnelConfigs()
-	if len(existing) == 0 {
-		return "main"
-	}
 	used := make(map[string]bool)
 	for _, f := range existing {
 		base := strings.TrimSuffix(filepath.Base(f), ".json")
@@ -383,13 +382,15 @@ func nextTunnelName() string {
 			used[c.Name] = true
 		}
 	}
-	for i := 2; i < 1000; i++ {
-		cand := fmt.Sprintf("tunnel-%d", i)
+	for i := 0; i < 64; i++ {
+		var b [2]byte
+		_, _ = rand.Read(b[:])
+		cand := "iT-" + hex.EncodeToString(b[:])
 		if !used[cand] {
 			return cand
 		}
 	}
-	return fmt.Sprintf("tunnel-%d", time.Now().Unix())
+	return fmt.Sprintf("iT-%d", time.Now().Unix()%10000)
 }
 
 func isPortInUseByOtherTunnel(port int) (string, bool) {
@@ -420,7 +421,7 @@ func setupIran(r *bufio.Reader) error {
 	fmt.Println()
 
 	defaultName := nextTunnelName()
-	fmt.Printf("  %s•%s Tunnel name %s[default: %s]%s: ", cRed, cReset, cGray, defaultName, cReset)
+	fmt.Printf("  %s•%s Tunnel name %s[Enter = random: %s]%s: ", cRed, cReset, cGray, defaultName, cReset)
 	tName := strings.TrimSpace(readLine(r))
 	if tName == "" {
 		tName = defaultName
