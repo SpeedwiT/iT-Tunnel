@@ -172,7 +172,7 @@ func StopAndRemoveService() {
 
 func runSystemctl(commands ...[]string) error {
 	for _, args := range commands {
-		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
 			return fmt.Errorf("systemctl %s: %s (%w)", strings.Join(args, " "), strings.TrimSpace(string(out)), err)
 		}
 	}
