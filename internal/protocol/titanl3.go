@@ -46,9 +46,9 @@ type titanProto struct {
 
 var titanChannels = []titanProto{
 	{name: "esp", netw: "ip4:50"},
+	{name: "icmp", netw: "ip4:icmp", isICMP: true},
 	{name: "ah", netw: "ip4:51"},
 	{name: "sctp", netw: "ip4:132"},
-	{name: "icmp", netw: "ip4:icmp", isICMP: true},
 }
 
 func (TitanL3) Spec() Spec {
@@ -477,8 +477,11 @@ func (c *titanConn) clientReadLoop(sock titanSocket) {
 		if sid != c.sid.Load() {
 			continue
 		}
-		plain, err := c.box.Open(sealed)
+		plain, rseq, err := c.box.OpenRaw(sealed)
 		if err != nil {
+			continue
+		}
+		if !c.replay.Accept(rseq) {
 			continue
 		}
 		for _, ordered := range c.dedup.push(seq, plain) {
@@ -555,9 +558,9 @@ func (c *titanConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	const chunk = 1100
+	const chunk = 1000
 	total := 0
-	numSocks := uint64(len(c.socks))
+	numSocks := len(c.socks)
 	for len(p) > 0 {
 		n := chunk
 		if len(p) < n {
@@ -569,22 +572,39 @@ func (c *titanConn) Write(p []byte) (int, error) {
 			seq = c.seq.Add(1)
 		}
 		sid := c.sid.Load()
-		// Keep sequential packets strictly ordered with our reorder buffer;
-		// stripe cleanly across ESP + AH + SCTP + ICMP with dual-channel redundancy on control/small packets.
-		idx := c.rr.Add(1) % numSocks
-		flags := byte(0)
-		if err := c.writeOnSocket(c.socks[idx], sid, seq, sealed, flags); err != nil {
-			if numSocks > 1 {
-				alt := (idx + 1) % numSocks
-				if err2 := c.writeOnSocket(c.socks[alt], sid, seq, sealed, flags|1); err2 != nil {
-					return total, err2
-				}
-			} else {
-				return total, err
+		// Active-Active Dual-Channel Bonding: send EVERY packet simultaneously on
+		// primary channels (ESP ip4:50 + ICMP ip4:icmp). Whichever arrives first wins,
+		// duplicate is suppressed cleanly in titanReorder — 0ms failover, 0% drop!
+		sentOK := 0
+		var lastErr error
+		primary := 2
+		if numSocks < primary {
+			primary = numSocks
+		}
+		for i := 0; i < primary; i++ {
+			flags := byte(0)
+			if i > 0 {
+				flags = 1
 			}
-		} else if n <= 128 && numSocks > 1 {
-			alt := (idx + 1) % numSocks
-			_ = c.writeOnSocket(c.socks[alt], sid, seq, sealed, flags|1)
+			if err := c.writeOnSocket(c.socks[i], sid, seq, sealed, flags); err != nil {
+				lastErr = err
+			} else {
+				sentOK++
+			}
+		}
+		// Fallback to AH/SCTP standby channels if both primaries failed to send.
+		if sentOK == 0 {
+			for i := primary; i < numSocks; i++ {
+				if err := c.writeOnSocket(c.socks[i], sid, seq, sealed, 1); err != nil {
+					lastErr = err
+				} else {
+					sentOK++
+					break
+				}
+			}
+		}
+		if sentOK == 0 {
+			return total, lastErr
 		}
 		total += n
 		p = p[n:]

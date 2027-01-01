@@ -384,6 +384,7 @@ func (s *Server) readUplink(up *uplink) {
 	for {
 		f, err := readFrame(up.conn)
 		if err != nil {
+			s.logger.Printf("[uplink] read error %s: %v", up.name, err)
 			return
 		}
 		up.lastSeen.Store(time.Now().Unix())
@@ -604,6 +605,7 @@ func (c *Client) serveConn(ctx context.Context, name string, conn net.Conn) {
 	for {
 		f, err := readFrame(conn)
 		if err != nil {
+			c.logger.Printf("[disconnected] %s: %v", name, err)
 			return
 		}
 		switch f.Type {
