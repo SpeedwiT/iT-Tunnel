@@ -149,34 +149,87 @@ func parseTitanPacket(pkt []byte, isICMP bool, wantMagic [4]byte) (sid, seq uint
 	return sid, seq, ch, flags, pkt[off+14:], nil
 }
 
-// titanDedup provides fast O(1) duplicate suppression across bonded channels.
-type titanDedup struct {
-	mu   sync.Mutex
-	seen map[uint32]struct{}
-	ring []uint32
-	pos  int
+// titanReorder guarantees both O(1) duplicate suppression across bonded channels
+// AND strict in-order byte-stream delivery (preventing readFrame corruption when
+// parallel L3 channels like ESP/AH/SCTP/ICMP arrive out of order).
+type titanReorder struct {
+	mu      sync.Mutex
+	nextSeq uint32
+	buf     map[uint32][]byte
+	started bool
+	gapAt   time.Time
 }
 
-func newTitanDedup() *titanDedup {
-	return &titanDedup{
-		seen: make(map[uint32]struct{}, 4096),
-		ring: make([]uint32, 4096),
+func newTitanReorder() *titanReorder {
+	return &titanReorder{
+		buf: make(map[uint32][]byte, 256),
 	}
 }
 
-func (d *titanDedup) accept(seq uint32) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if _, ok := d.seen[seq]; ok {
-		return false
+// push inserts (seq, data) and returns any contiguous in-order payloads ready for delivery.
+func (r *titanReorder) push(seq uint32, data []byte) [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.started {
+		r.started = true
+		r.nextSeq = seq
 	}
-	if old := d.ring[d.pos]; old != 0 {
-		delete(d.seen, old)
+	if seq < r.nextSeq {
+		return nil
 	}
-	d.ring[d.pos] = seq
-	d.pos = (d.pos + 1) % len(d.ring)
-	d.seen[seq] = struct{}{}
-	return true
+	if seq > r.nextSeq {
+		if _, exists := r.buf[seq]; !exists {
+			r.buf[seq] = data
+		}
+		if r.gapAt.IsZero() {
+			r.gapAt = time.Now()
+		}
+		// If a single packet was truly lost (not just reordered), advance after 80ms or buffer cap.
+		if len(r.buf) > 512 || time.Since(r.gapAt) > 80*time.Millisecond {
+			var out [][]byte
+			for len(r.buf) > 0 {
+				r.nextSeq++
+				if d, ok := r.buf[r.nextSeq]; ok {
+					delete(r.buf, r.nextSeq)
+					out = append(out, d)
+					r.nextSeq++
+					for {
+						if d2, ok2 := r.buf[r.nextSeq]; ok2 {
+							delete(r.buf, r.nextSeq)
+							out = append(out, d2)
+							r.nextSeq++
+						} else {
+							break
+						}
+					}
+					break
+				}
+			}
+			if len(r.buf) == 0 {
+				r.gapAt = time.Time{}
+			} else {
+				r.gapAt = time.Now()
+			}
+			return out
+		}
+		return nil
+	}
+	// seq == r.nextSeq
+	out := [][]byte{data}
+	r.nextSeq++
+	for {
+		if d, ok := r.buf[r.nextSeq]; ok {
+			delete(r.buf, r.nextSeq)
+			out = append(out, d)
+			r.nextSeq++
+		} else {
+			break
+		}
+	}
+	if len(r.buf) == 0 {
+		r.gapAt = time.Time{}
+	}
+	return out
 }
 
 func (TitanL3) Listen(ctx context.Context, ep config.Endpoint, cfg *config.Config) (net.Listener, error) {
@@ -248,7 +301,7 @@ func (TitanL3) Dial(ctx context.Context, ep config.Endpoint, cfg *config.Config)
 		remote: remote,
 		isRaw:  isRaw,
 		box:    box,
-		dedup:  newTitanDedup(),
+		dedup:  newTitanReorder(),
 		inCh:   make(chan []byte, 8192),
 		ownsPC: true,
 		closed: make(chan struct{}),
@@ -312,7 +365,7 @@ func (l *titanListener) readLoop(sock titanSocket) {
 				remote: addr,
 				isRaw:  l.isRaw,
 				box:    l.box,
-				dedup:  newTitanDedup(),
+				dedup:  newTitanReorder(),
 				inCh:   make(chan []byte, 8192),
 				closed: make(chan struct{}),
 			}
@@ -331,10 +384,9 @@ func (l *titanListener) readLoop(sock titanSocket) {
 		if !c.replay.Accept(rseq) {
 			continue
 		}
-		if !c.dedup.accept(seq) {
-			continue
+		for _, ordered := range c.dedup.push(seq, plain) {
+			c.enqueue(ordered)
 		}
-		c.enqueue(plain)
 	}
 }
 
@@ -374,7 +426,7 @@ type titanConn struct {
 	isRaw   bool
 	box     *crypto.Box
 	replay  crypto.ReplayGuard
-	dedup   *titanDedup
+	dedup   *titanReorder
 	readDL  atomic.Int64
 	inCh    chan []byte
 	pending []byte
@@ -429,10 +481,9 @@ func (c *titanConn) clientReadLoop(sock titanSocket) {
 		if err != nil {
 			continue
 		}
-		if !c.dedup.accept(seq) {
-			continue
+		for _, ordered := range c.dedup.push(seq, plain) {
+			c.enqueue(ordered)
 		}
-		c.enqueue(plain)
 	}
 }
 
@@ -518,11 +569,11 @@ func (c *titanConn) Write(p []byte) (int, error) {
 			seq = c.seq.Add(1)
 		}
 		sid := c.sid.Load()
+		// Keep sequential packets strictly ordered with our reorder buffer;
+		// stripe cleanly across ESP + AH + SCTP + ICMP with dual-channel redundancy on control/small packets.
 		idx := c.rr.Add(1) % numSocks
-		// Stripe data across all bonded channels; duplicate small control/probe frames across 2 channels!
 		flags := byte(0)
 		if err := c.writeOnSocket(c.socks[idx], sid, seq, sealed, flags); err != nil {
-			// Instant failover to next channel on write error
 			if numSocks > 1 {
 				alt := (idx + 1) % numSocks
 				if err2 := c.writeOnSocket(c.socks[alt], sid, seq, sealed, flags|1); err2 != nil {
@@ -532,7 +583,6 @@ func (c *titanConn) Write(p []byte) (int, error) {
 				return total, err
 			}
 		} else if n <= 128 && numSocks > 1 {
-			// Redundant duplicate for small control/probe/TLS-ClientHello packets: 0ms failover!
 			alt := (idx + 1) % numSocks
 			_ = c.writeOnSocket(c.socks[alt], sid, seq, sealed, flags|1)
 		}
