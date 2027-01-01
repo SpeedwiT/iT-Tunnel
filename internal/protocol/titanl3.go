@@ -184,8 +184,8 @@ func (r *titanReorder) push(seq uint32, data []byte) [][]byte {
 		if r.gapAt.IsZero() {
 			r.gapAt = time.Now()
 		}
-		// If a single packet was truly lost (not just reordered), advance after 80ms or buffer cap.
-		if len(r.buf) > 512 || time.Since(r.gapAt) > 80*time.Millisecond {
+		// Wait generously for out-of-order packets across bonded channels (never skip on brief jitter).
+		if len(r.buf) > 2048 || time.Since(r.gapAt) > 5*time.Second {
 			var out [][]byte
 			for len(r.buf) > 0 {
 				r.nextSeq++

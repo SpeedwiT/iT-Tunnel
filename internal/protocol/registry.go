@@ -43,14 +43,9 @@ func Get(name string) (Transport, error) {
 	return t, nil
 }
 
-// All returns all 9 registered iT Tunnel protocols in smart priority order.
+// All returns all 4 empirically verified iT Tunnel protocols in smart priority order.
 func All() []Spec {
 	order := []string{
-		"hyperbbrx",
-		"quicmasque",
-		"realitymux",
-		"stealthraw",
-		"ghostdns",
 		"icmppulse",
 		"espraw",
 		"titanl3",

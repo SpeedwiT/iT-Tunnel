@@ -32,7 +32,7 @@ type Forward struct {
 
 // Endpoint describes a single transport endpoint for a tunnel.
 type Endpoint struct {
-	Protocol string `json:"protocol"`          // hyperbbrx, quicmasque, realitymux, stealthraw, ghostdns, icmppulse, espraw, titanl3
+	Protocol string `json:"protocol"`          // icmppulse, espraw, titanl3, emergencycore
 	Address  string `json:"address"`           // host:port (or domain for ghostdns)
 	Priority int    `json:"priority"`          // lower = preferred
 	Enabled  bool   `json:"enabled"`
@@ -86,15 +86,10 @@ func DefaultConfig(role Role, iranHost string, basePort int) (*Config, error) {
 		ProbeMS:  1500,
 		MTU:      1280,
 		Endpoints: []Endpoint{
-			{Protocol: "hyperbbrx", Address: fmt.Sprintf("%s:%d", host, basePort), Priority: 1, Enabled: true, FECRatio: 0},
-			{Protocol: "quicmasque", Address: fmt.Sprintf("%s:%d", host, basePort+1), Priority: 2, Enabled: true},
-			{Protocol: "realitymux", Address: fmt.Sprintf("%s:%d", host, basePort+2), Priority: 3, Enabled: true, Domain: "www.cloudflare.com"},
-			{Protocol: "stealthraw", Address: fmt.Sprintf("%s:%d", host, basePort+3), Priority: 4, Enabled: true},
-			{Protocol: "ghostdns", Address: fmt.Sprintf("%s:%d", host, 5353), Priority: 5, Enabled: true, Domain: "t.example.com"},
-			{Protocol: "icmppulse", Address: fmt.Sprintf("%s:%d", host, basePort+4), Priority: 6, Enabled: true},
-			{Protocol: "espraw", Address: fmt.Sprintf("%s:%d", host, basePort+5), Priority: 7, Enabled: true},
-			{Protocol: "titanl3", Address: fmt.Sprintf("%s:%d", host, basePort+6), Priority: 8, Enabled: true},
-			{Protocol: "emergencycore", Address: fmt.Sprintf("%s:%d", host, basePort+7), Priority: 9, Enabled: true},
+			{Protocol: "icmppulse", Address: fmt.Sprintf("%s:%d", host, basePort), Priority: 1, Enabled: true},
+			{Protocol: "espraw", Address: fmt.Sprintf("%s:%d", host, basePort+1), Priority: 2, Enabled: true},
+			{Protocol: "titanl3", Address: fmt.Sprintf("%s:%d", host, basePort+2), Priority: 3, Enabled: true},
+			{Protocol: "emergencycore", Address: fmt.Sprintf("%s:%d", host, basePort+3), Priority: 4, Enabled: true},
 		},
 		Forwards: []Forward{
 			{Listen: "0.0.0.0:8443", Target: "127.0.0.1:8443", Proto: "tcp"},
@@ -191,8 +186,8 @@ func (c *Config) ShareLink(publicHost string) (string, error) {
 	buf = append(buf, pskBytes...)
 	buf = append(buf, byte(len(host)))
 	buf = append(buf, host...)
-	// Optional trailing 2-byte bitmask of enabled protocols (supports up to 16 protocols)
-	order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw", "titanl3", "emergencycore"}
+	// Optional trailing 2-byte bitmask of enabled protocols
+	order := []string{"icmppulse", "espraw", "titanl3", "emergencycore"}
 	var mask uint16
 	for _, ep := range c.Endpoints {
 		if !ep.Enabled {
@@ -205,7 +200,7 @@ func (c *Config) ShareLink(publicHost string) (string, error) {
 		}
 	}
 	if mask == 0 {
-		mask = 0x1FF
+		mask = 0x0F
 	}
 	var mb [2]byte
 	binary.BigEndian.PutUint16(mb[:], mask)
@@ -256,7 +251,7 @@ func ParseShareLink(link string) (*Config, error) {
 		cfg.PSK = pskHex
 		// Apply optional trailing 1-byte (legacy) or 2-byte enabled-protocol bitmask
 		if off < len(raw) {
-			order := []string{"hyperbbrx", "quicmasque", "realitymux", "stealthraw", "ghostdns", "icmppulse", "espraw", "titanl3", "emergencycore"}
+			order := []string{"icmppulse", "espraw", "titanl3", "emergencycore"}
 			var mask uint16
 			if len(raw)-off >= 2 {
 				mask = binary.BigEndian.Uint16(raw[off : off+2])

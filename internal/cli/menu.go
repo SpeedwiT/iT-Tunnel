@@ -513,15 +513,10 @@ func setupIran(r *bufio.Reader) error {
 	boxBand(fmt.Sprintf("  %s▸ SELECT PROTOCOL%s   %sLIVE READINESS CHECK%s", cWhite+cBold, cReset, cSilver, cReset))
 	boxSep()
 	protoHint := map[string]string{
-		"hyperbbrx":  "UDP  Perf + Adaptive FEC",
-		"quicmasque": "UDP  Perf + 0-RTT Roam",
-		"realitymux": "TCP  Stealth TLS 1.3",
-		"stealthraw": "TCP  Stealth TCP_NODELAY",
-		"ghostdns":   "DNS  Survival Query/TXT",
-		"icmppulse":  "ICMP Raw Echo (DPI-proof)",
-		"espraw":     "ESP  Raw ip4:50 (Fast★)",
-		"titanl3":       "4x L3 Bond ESP+AH+SCTP+ICMP",
-		"emergencycore": "Emergency AH+SCTP 480B micro",
+		"icmppulse":     "ICMP Raw Echo (DPI-proof)",
+		"espraw":        "ESP  Raw ip4:50 (Fast★)",
+		"titanl3":       "Dual ESP+ICMP Active-Active",
+		"emergencycore": "Emergency AH+SCTP 480B",
 	}
 	for i, ep := range cfg.Endpoints {
 		badge := cGreen + cBold + "READY" + cReset
@@ -1224,22 +1219,17 @@ func runBenchMenu() {
 	boxBot()
 }
 
-// PrintProtocols renders all 6 engineered transports in a crisp, non-wrapping Red & Black table.
+// PrintProtocols renders all 4 verified live transports in a crisp Red & Black table.
 func PrintProtocols() {
 	shortDesc := map[string]string{
-		"hyperbbrx":  "Adaptive XOR FEC + paced UDP for lossy IXPs",
-		"quicmasque": "Datagram tunnel + 0-RTT Connection Migration",
-		"realitymux": "TLS 1.3 HTTPS-like stealth against DPI/SNI",
-		"stealthraw": "TCP_NODELAY + AES-256-GCM (throttled UDP)",
-		"ghostdns":   "AES-256-GCM inside DNS Query / TXT packets",
-		"icmppulse":  "ICMP Echo pulse + auto UDP-encap fallback",
-		"espraw":     "Raw IPsec ESP (ip4:50) anti-drop survival tunnel",
-		"titanl3":       "4-channel bonded L3 (ESP+AH+SCTP+ICMP) anti-drop",
-		"emergencycore": "Emergency AH+SCTP (+IPCOMP/UDPLite) 480B micro-frames",
+		"icmppulse":     "Raw ICMP Echo (ip4:icmp) survival tunnel",
+		"espraw":        "Raw IPsec ESP (ip4:50) low-jitter tunnel",
+		"titanl3":       "Active-Active ESP+ICMP dual-channel bonding",
+		"emergencycore": "Emergency AH+SCTP (+IPCOMP/UDPLite) 480B",
 	}
 
 	boxTop()
-	boxBand(fmt.Sprintf("  %s▸ 6 ENGINEERED TRANSPORTS%s   %sAUTO-MESH ORDER%s", cWhite+cBold, cReset, cSilver, cReset))
+	boxBand(fmt.Sprintf("  %s▸ 4 VERIFIED TRANSPORTS%s   %sAUTO-MESH ORDER%s", cWhite+cBold, cReset, cSilver, cReset))
 	boxSep()
 	for i, sp := range protocol.All() {
 		tier := cWhite + cBold + "PERF" + cReset
